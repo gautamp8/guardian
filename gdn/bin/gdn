@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # gdn — command line interface to a Hedera Guardian instance.
 #
-# Runs the package that sits alongside this script, so the CLI works from any
-# working directory without installation. Put this directory on PATH.
+# Locates the `gdn` package by walking up from this script, so the CLI works
+# from any working directory and regardless of whether bin/ sits inside the
+# package or beside it. Put this directory on PATH.
 set -euo pipefail
 
 target="${BASH_SOURCE[0]}"
@@ -13,6 +14,17 @@ while [ -L "$target" ]; do
     *) target="$(dirname "$target")/$link" ;;
   esac
 done
-root="$(cd "$(dirname "$target")/.." && pwd)"
+
+dir="$(cd "$(dirname "$target")" && pwd)"
+root=""
+while [ "$dir" != "/" ]; do
+  if [ -f "$dir/gdn/cli.py" ]; then root="$dir"; break; fi
+  dir="$(dirname "$dir")"
+done
+
+if [ -z "$root" ]; then
+  echo "gdn: cannot locate the gdn package from $(dirname "$target")" >&2
+  exit 2
+fi
 
 PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m gdn.cli "$@"
