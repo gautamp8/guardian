@@ -6,19 +6,19 @@ the way it drives any other cloud tool.
 
     gdn login --url https://guardian.example.org --username sr --password -
     gdn whoami
-    gdn schema import project-design.xlsx
-    gdn policy create --name "MECD v2.0" --description "..."
+    gdn policy import bundle.policy
     gdn policy dry-run <policyId>
-    gdn test start <policyId> <testId>
+    gdn block send <policyId> <tag> document.json
 
-Output is JSON on stdout by default, which is what makes it scriptable. Pass
-`--table` for a human summary. Errors go to stderr and set a non-zero exit
-code, so a caller can branch without parsing text.
+Output is JSON on stdout, which is what makes it scriptable. `--table` prints a
+human summary instead. Errors go to stderr with the next action on the second
+line, and set a non-zero exit code, so a caller can branch without parsing text.
 
 Exit codes
     0  success
-    1  request failed or the server refused
-    2  usage error, missing file, or not authenticated
+    1  the operation failed, or the server refused it
+    2  the caller made a mistake, or is not authenticated
+    3  the instance could not be reached
 """
 
 from __future__ import annotations
@@ -28,9 +28,9 @@ import getpass
 import json
 import os
 import sys
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
-from .client import Guardian, GuardianError
+from .client import Guardian
 from .config import (
     CREDENTIALS_PATH,
     Profile,
@@ -39,9 +39,23 @@ from .config import (
     load_profile,
     save_profile,
     save_token,
+    use_profile,
 )
+from .errors import EXIT_FAILED, EXIT_USAGE, GuardianError, UsageError
+from .transport import VERSION, normalise_url
 
-VERSION = "0.1.0"
+
+class Result:
+    """A payload to print, and the exit code to leave with.
+
+    Some commands succeed as requests and fail as operations — a policy that
+    validates as invalid, a test that ran and reported failure. They still have
+    something worth printing, so the two are carried separately.
+    """
+
+    def __init__(self, data: Any, code: int = 0):
+        self.data = data
+        self.code = code
 
 
 # --------------------------------------------------------------------------
@@ -49,20 +63,19 @@ VERSION = "0.1.0"
 # --------------------------------------------------------------------------
 
 
-def emit(data: Any, args) -> int:
+def emit(data: Any, args) -> None:
     if getattr(args, "table", False):
         _table(data)
     else:
         json.dump(data, sys.stdout, indent=2, ensure_ascii=False, default=str)
         sys.stdout.write("\n")
-    return 0
 
 
 def _rows(data: Any) -> List[Dict[str, Any]]:
     if isinstance(data, list):
         return [r for r in data if isinstance(r, dict)]
     if isinstance(data, dict):
-        for key in ("items", "data", "results"):
+        for key in ("items", "data", "results", "schemas", "policies"):
             if isinstance(data.get(key), list):
                 return [r for r in data[key] if isinstance(r, dict)]
         return [data]
@@ -71,7 +84,8 @@ def _rows(data: Any) -> List[Dict[str, Any]]:
 
 TABLE_COLUMNS = (
     "id", "name", "username", "role", "version", "status", "topicId",
-    "messageId", "iri", "entity", "uuid", "endpoint", "url", "profile",
+    "messageId", "iri", "entity", "uuid", "endpoint", "tag", "blockType",
+    "tokenId", "url", "profile", "ok", "command",
 )
 
 
@@ -83,7 +97,7 @@ def _table(data: Any) -> None:
     cols = [c for c in TABLE_COLUMNS if any(c in r for r in rows)]
     if not cols:
         cols = sorted({k for r in rows for k in r if not isinstance(r[k], (dict, list))})[:6]
-    widths = {c: max(len(c), *(len(str(r.get(c, ""))[:44]) for r in rows)) for c in cols}
+    widths = {c: max([len(c)] + [len(str(r.get(c, ""))[:44]) for r in rows]) for c in cols}
     print("  ".join(c.upper().ljust(widths[c]) for c in cols))
     print("  ".join("-" * widths[c] for c in cols))
     for r in rows:
@@ -91,140 +105,209 @@ def _table(data: Any) -> None:
     print(f"\n{len(rows)} row(s)")
 
 
-def fail(message: str, code: int = 1) -> int:
-    print(f"gdn: {message}", file=sys.stderr)
-    return code
+def fail(exc: GuardianError) -> int:
+    """Print a failure the way an agent can act on: what, then what next."""
+    print(f"gdn: {exc}", file=sys.stderr)
+    if exc.hint:
+        print(f"  → {exc.hint}", file=sys.stderr)
+    return exc.exit_code
 
 
 def connect(args) -> Guardian:
     profile = load_profile(getattr(args, "profile", None))
     if getattr(args, "url", None):
-        profile.url = args.url.rstrip("/")
-    timeout = getattr(args, "timeout", None)
-    return Guardian(profile, timeout=timeout) if timeout else Guardian(profile)
+        profile.url = normalise_url(args.url)
+    timeout = getattr(args, "timeout", None) or 0
+    client = Guardian(profile, timeout=timeout)
+    if not client.token and not getattr(args, "anonymous", False):
+        raise UsageError(
+            f"no session for profile {profile.name!r} at {profile.url}",
+            "run `gdn login`, or set GUARDIAN_TOKEN in the environment",
+        )
+    return client
+
+
+def require(data: Any, what: str, hint: str = "") -> Any:
+    """Refuse to report success on an empty answer.
+
+    Guardian returns `[]`, `null` and `{}` in places where the absence is the
+    interesting part. Passing those through as a success is how a broken step
+    reads as a working one.
+    """
+    if data is None or data == [] or data == {} or data == "":
+        raise GuardianError(
+            f"{what} came back empty",
+            0,
+            hint=hint or "the object may not exist, or this account may not see it",
+        )
+    return data
 
 
 # --------------------------------------------------------------------------
-# auth
+# session
 # --------------------------------------------------------------------------
 
 
-def cmd_login(args) -> int:
-    profile_name = getattr(args, "profile", None)
-    url = (getattr(args, "url", None) or load_profile(profile_name).url).rstrip("/")
-    username = args.username or load_profile(profile_name).username
+def cmd_login(args) -> Result:
+    profile_name = getattr(args, "profile", None) or os.environ.get("GUARDIAN_PROFILE") or "default"
+    stored = load_profile(profile_name)
+    url = normalise_url(getattr(args, "url", None) or stored.url)
+    username = args.username or stored.username
     if not username:
-        return fail("a username is required: --username", 2)
+        raise UsageError(
+            "no username",
+            "pass --username (an account email for a Managed Guardian Service instance)",
+        )
 
     password = args.password
     if password == "-" or not password:
-        password = os.environ.get("GUARDIAN_PASSWORD") or getpass.getpass("Password: ")
+        password = os.environ.get("GUARDIAN_PASSWORD") or ""
+    if not password:
+        if not sys.stdin.isatty():
+            raise UsageError(
+                "no password",
+                "set GUARDIAN_PASSWORD, or pass --password - from a terminal. "
+                "Passing a password as a literal argument leaves it in the shell "
+                "history and the process table",
+            )
+        password = getpass.getpass("Password: ")
 
-    name = profile_name or os.environ.get("GUARDIAN_PROFILE") or "default"
-    profile = Profile(name, url, username)
-    timeout = getattr(args, "timeout", None)
-    client = Guardian(profile, timeout=timeout) if timeout else Guardian(profile)
-    try:
-        token, refresh = client.login(username, password)
-    except GuardianError as exc:
-        return fail(str(exc))
+    profile = Profile(profile_name, url, username)
+    client = Guardian(profile, timeout=getattr(args, "timeout", None) or 0)
+    token, refresh, info = client.login(username, password, getattr(args, "user_id", "") or "")
 
+    # The account name a Managed Guardian Service login resolves to is not the
+    # email it was given, and every later route is addressed by that name.
+    profile.username = info.get("username") or username
     save_profile(profile)
-    save_token(name, token, refresh)
+    save_token(profile_name, token, refresh)
     profile.token = token
     profile.refresh_token = refresh
+    client.token = token
     client.profile = profile
 
     out: Dict[str, Any] = {
-        "profile": name,
+        "profile": profile_name,
         "url": url,
-        "username": username,
+        "username": profile.username,
         "authenticated": True,
         "renewable": bool(refresh),
         "credentials": CREDENTIALS_PATH,
+        "role": info.get("role", ""),
+        "did": info.get("did", ""),
     }
     try:
-        info = client.profile_info() or {}
-        out["role"] = info.get("role", "")
-        out["topicId"] = info.get("topicId", "")
-    except GuardianError:
-        out["role"] = ""
-        out["topicId"] = ""
-    return emit(out, args)
+        detail = client.profile_info() or {}
+        out["role"] = detail.get("role") or out["role"]
+        out["did"] = detail.get("did") or out["did"]
+        out["topicId"] = detail.get("topicId", "")
+        out["confirmed"] = detail.get("confirmed", False)
+    except GuardianError as exc:
+        # The session is real either way; say why the detail is missing rather
+        # than reporting blanks as though the account had none.
+        out["warning"] = f"logged in, but the profile could not be read: {exc}"
+    return Result(out)
 
 
-def cmd_logout(args) -> int:
+def cmd_logout(args) -> Result:
     name = getattr(args, "profile", None) or load_profile().name
     clear_token(name)
-    return emit({"profile": name, "authenticated": False}, args)
+    return Result({"profile": name, "authenticated": False})
 
 
-def cmd_whoami(args) -> int:
+def cmd_whoami(args) -> Result:
     client = connect(args)
-    if not client.profile.token:
-        return fail("not authenticated; run `gdn login`", 2)
-    try:
-        info = client.profile_info()
-    except GuardianError as exc:
-        return fail(str(exc))
-    return emit(
+    info = client.profile_info() or {}
+    return Result(
         {
             "profile": client.profile.name,
             "url": client.profile.url,
             "username": client.profile.username,
-            "role": (info or {}).get("role", ""),
-            "did": (info or {}).get("did", ""),
-            "topicId": (info or {}).get("topicId", ""),
-            "confirmed": (info or {}).get("confirmed", False),
-        },
-        args,
+            "role": info.get("role", ""),
+            "did": info.get("did", ""),
+            "topicId": info.get("topicId", ""),
+            "confirmed": info.get("confirmed", False),
+        }
     )
 
 
-def cmd_profiles(args) -> int:
-    return emit(list_profiles(), args)
+def cmd_profiles(args) -> Result:
+    return Result(list_profiles())
 
 
-def cmd_ping(args) -> int:
-    """Report which routes the instance exposes. Works unauthenticated."""
+def cmd_use(args) -> Result:
+    try:
+        return Result(use_profile(args.name))
+    except KeyError as exc:
+        raise UsageError(
+            f"no profile named {args.name!r}",
+            f"configured profiles: {exc.args[0]}. `gdn login --profile {args.name} --url ...` "
+            "creates one",
+        ) from exc
+
+
+def cmd_about(args) -> Result:
+    args.anonymous = True
     client = connect(args)
+    about = client.about() or {}
+    return Result({"url": client.url, "version": about.get("version", "unknown")})
+
+
+def cmd_ping(args) -> Result:
+    """Report what this instance exposes, and whether this account may use it."""
+    args.anonymous = True
+    client = connect(args)
+    try:
+        version = (client.about() or {}).get("version", "unknown")
+    except GuardianError as exc:
+        if exc.status == 0:
+            # Nothing answered at all. Probing six more routes would spend six
+            # more timeouts reaching the same conclusion.
+            raise
+        version = "unknown"
+
     probes = [
         ("GET", "/policies"),
         ("GET", "/schemas"),
         ("GET", "/tools"),
         ("GET", "/modules"),
         ("GET", "/artifacts"),
+        ("GET", "/policies/blocks/about"),
     ]
     results = []
     for method, path in probes:
         try:
-            client.request(method, path, auth=bool(client.profile.token))
-            status = 200
+            client.request(method, path, auth=bool(client.token), params={"pageSize": 1})
+            status, note = 200, "ok"
         except GuardianError as exc:
             status = exc.status
-        results.append({"endpoint": f"{method} {path}", "status": status, "available": status in (200, 401, 403)})
+            note = {401: "needs a session", 403: "needs a different role", 404: "not on this version"}.get(
+                status, str(exc)[:80]
+            )
+        results.append(
+            {
+                "endpoint": f"{method} {path}",
+                "status": status,
+                "available": status in (200, 201, 202, 401, 403),
+                "note": note,
+            }
+        )
+
+    available = sum(1 for r in results if r["available"])
     payload = {
-        "url": client.profile.url,
-        "authenticated": bool(client.profile.token),
-        "available": sum(1 for r in results if r["available"]),
+        "url": client.url,
+        "version": version,
+        "authenticated": bool(client.token),
+        "available": available,
         "probed": len(results),
         "endpoints": results,
     }
-    return emit(payload, args)
+    return Result(payload, 0 if available else EXIT_FAILED)
 
 
 # --------------------------------------------------------------------------
 # schemas
 # --------------------------------------------------------------------------
-
-
-def cmd_schema_list(args) -> int:
-    client = connect(args)
-    try:
-        topic = _resolve_topic(client, args, required=False)
-        return emit(client.schemas(topic), args)
-    except GuardianError as exc:
-        return fail(str(exc))
 
 
 def _resolve_topic(client: Guardian, args, required: bool = True) -> Optional[str]:
@@ -241,37 +324,72 @@ def _resolve_topic(client: Guardian, args, required: bool = True) -> Optional[st
         policy = client.policy(policy_id) or {}
         topic = policy.get("topicId")
         if not topic:
-            raise GuardianError(f"policy {policy_id} has no topicId")
+            raise GuardianError(
+                f"policy {policy_id} has no topic",
+                0,
+                hint="a policy gets its topic when it is created; this one looks "
+                "incomplete",
+            )
         return topic
     if required:
-        raise GuardianError(
-            "a target topic is required: pass --policy <policyId> or --topic <topicId>. "
-            "Schemas belong to a policy topic, not to the registry account topic."
+        raise UsageError(
+            "no target topic",
+            "pass --policy <policyId> or --topic <topicId>. Schemas live in a "
+            "policy topic, not in the registry account topic that `gdn whoami` "
+            "reports",
         )
     return None
 
 
-def cmd_schema_preview(args) -> int:
-    if not os.path.exists(args.file):
-        return fail(f"no such file: {args.file}", 2)
-    try:
-        return emit(connect(args).schema_preview_xlsx(args.file), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_schema_import(args) -> int:
-    if not os.path.exists(args.file):
-        return fail(f"no such file: {args.file}", 2)
+def cmd_schema_list(args) -> Result:
     client = connect(args)
-    try:
-        if args.dry_run:
-            return emit({"preview": client.schema_preview_xlsx(args.file)}, args)
-        topic = _resolve_topic(client, args, required=True)
-    except GuardianError as exc:
-        return fail(str(exc), 2 if "required" in str(exc) else 1)
+    topic = _resolve_topic(client, args, required=False)
+    return Result(client.schemas(topic, limit=args.limit))
 
-    # Guardian sometimes returns 500 from this route after the schema has in
+
+def cmd_schema_show(args) -> Result:
+    return Result(require(connect(args).schema(args.schema_id), f"schema {args.schema_id}"))
+
+
+def cmd_schema_tree(args) -> Result:
+    return Result(require(connect(args).schema_tree(args.schema_id), "the schema tree"))
+
+
+def cmd_schema_sample(args) -> Result:
+    sample = require(
+        connect(args).schema_sample(args.schema_id),
+        f"the sample document for {args.schema_id}",
+        "the schema may have no fields, or may not be readable by this account",
+    )
+    return Result(sample)
+
+
+def cmd_schema_preview(args) -> Result:
+    preview = connect(args).schema_preview_xlsx(args.file)
+    schemas = preview if isinstance(preview, list) else (preview or {}).get("schemas") or []
+    if not schemas:
+        raise GuardianError(
+            f"{args.file} previewed without producing a single schema",
+            0,
+            preview,
+            hint="the workbook's header block is the usual cause: it needs the "
+            "schema name, description and type above the ten field columns",
+        )
+    return Result(preview)
+
+
+def cmd_schema_import(args) -> Result:
+    client = connect(args)
+    if args.dry_run:
+        return cmd_schema_preview(args)
+    topic = _resolve_topic(client, args, required=True)
+    # Read the workbook before anything else, so a missing or unreadable file
+    # is reported as the local mistake it is rather than as a failed import.
+    from .client import read_file
+
+    read_file(args.file, "workbook")
+
+    # Guardian sometimes answers 500 from this route after the schema has in
     # fact been created, because a follow-up read of the staged file fails.
     # Reporting the raw error would be wrong, so the topic is read back and the
     # outcome reported on what is actually there.
@@ -279,42 +397,57 @@ def cmd_schema_import(args) -> int:
     error = ""
     try:
         client.schema_import_xlsx(topic, args.file)
+    except UsageError:
+        raise
     except GuardianError as exc:
         error = str(exc)
 
     after = _schema_iris(client, topic)
-    created = sorted(after - before)
+    created = sorted(x for x in (after - before) if x)
     if created:
-        return emit(
-            {
-                "topicId": topic,
-                "imported": len(created),
-                "schemas": created,
-                "warning": error,
-            },
-            args,
+        return Result(
+            {"topicId": topic, "imported": len(created), "schemas": created, "warning": error}
         )
-    return fail(error or "the import produced no new schema in this topic")
+    raise GuardianError(
+        error or "the import produced no new schema in this topic",
+        0,
+        hint="run `gdn schema preview` on the workbook; a header block that does "
+        "not parse imports zero schemas and still answers 200",
+    )
 
 
 def _schema_iris(client: Guardian, topic: Optional[str]) -> set:
-    try:
-        data = client.schemas(topic, page_size=500)
-    except GuardianError:
-        return set()
-    items = data if isinstance(data, list) else (data or {}).get("items", [])
+    """Every schema iri in a topic.
+
+    Paged to the end deliberately. Reading only the first page made a new
+    schema invisible on any topic holding more than a page of them, and the
+    import then reported failure for work that had succeeded.
+    """
+    items = client.schemas(topic)
     return {s.get("iri") or s.get("id") for s in items if isinstance(s, dict)}
 
 
-def cmd_schema_export(args) -> int:
-    try:
-        blob = connect(args).schema_export_xlsx(args.schema_id)
-    except (GuardianError, OSError) as exc:
-        return fail(str(exc))
-    out = args.out or f"{args.schema_id}.xlsx"
-    with open(out, "wb") as fh:
-        fh.write(blob)
-    return emit({"schemaId": args.schema_id, "file": out, "bytes": len(blob)}, args)
+def cmd_schema_export(args) -> Result:
+    blob, suggested = connect(args).schema_export_xlsx(args.schema_id)
+    out = args.out or suggested or f"{_safe_name(args.schema_id)}.xlsx"
+    _write_file(out, blob)
+    return Result({"schemaId": args.schema_id, "file": out, "bytes": len(blob)})
+
+
+def cmd_schema_template(args) -> Result:
+    blob, suggested = connect(args).schema_template()
+    out = args.out or suggested or "schema-template.xlsx"
+    _write_file(out, blob)
+    return Result({"file": out, "bytes": len(blob)})
+
+
+def cmd_schema_publish(args) -> Result:
+    return Result(connect(args).schema_publish(args.schema_id, args.version))
+
+
+def cmd_schema_delete(args) -> Result:
+    _confirm(args, f"schema {args.schema_id}")
+    return Result({"schemaId": args.schema_id, "deleted": connect(args).schema_delete(args.schema_id)})
 
 
 # --------------------------------------------------------------------------
@@ -322,189 +455,754 @@ def cmd_schema_export(args) -> int:
 # --------------------------------------------------------------------------
 
 
-def cmd_policy_list(args) -> int:
-    try:
-        return emit(connect(args).policies(), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+def cmd_policy_list(args) -> Result:
+    return Result(connect(args).policies(limit=args.limit))
 
 
-def cmd_policy_show(args) -> int:
-    try:
-        return emit(connect(args).policy(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+def cmd_policy_show(args) -> Result:
+    return Result(require(connect(args).policy(args.policy_id), f"policy {args.policy_id}"))
 
 
-def cmd_policy_create(args) -> int:
-    try:
-        return emit(
-            connect(args).policy_create(args.name, args.description, args.role or None), args
-        )
-    except GuardianError as exc:
-        return fail(str(exc))
+def cmd_policy_create(args) -> Result:
+    return Result(connect(args).policy_create(args.name, args.description, args.role or None))
 
 
-def cmd_policy_import(args) -> int:
-    if not os.path.exists(args.file):
-        return fail(f"no such file: {args.file}", 2)
+def cmd_policy_import(args) -> Result:
     client = connect(args)
+    before = _policy_ids(client)
+    tools = {}
+    for pair in args.tool or []:
+        old, _, new = pair.partition("=")
+        if not _ or not old.strip() or not new.strip():
+            raise UsageError(
+                f"--tool {pair!r} is not oldMessageId=newMessageId",
+                "`gdn policy preview <bundle>` lists the message ids the bundle needs",
+            )
+        tools[old.strip()] = new.strip()
+
     try:
         if args.file.lower().endswith((".xlsx", ".xlsm")):
-            return emit(client.policy_import_xlsx(args.file), args)
-        return emit(client.policy_import_file(args.file), args)
+            result = client.policy_import_xlsx(args.file)
+        elif tools:
+            result = client.policy_import_with_tools(args.file, tools)
+        else:
+            result = client.policy_import_file(args.file)
     except GuardianError as exc:
-        return fail(str(exc))
+        raise _explain_import_failure(client, args.file, exc) from exc
+    return Result(_imported(result, args.file, before))
 
 
-def cmd_policy_validate(args) -> int:
-    path = args.file
-    if not os.path.exists(path):
-        return fail(f"no such file: {path}", 2)
+def _explain_import_failure(client: Guardian, path: str, exc: GuardianError) -> GuardianError:
+    """Name the unresolvable tool when that is what stopped the import.
+
+    A bundle carries its tools as Hedera message ids, and Guardian's own error
+    for a tool it cannot fetch says nothing about tools. Re-previewing costs one
+    request and turns the failure into a list of what to publish first.
+    """
     try:
-        with open(path, encoding="utf-8") as fh:
-            config = json.load(fh)
-    except (json.JSONDecodeError, OSError) as exc:
-        return fail(f"cannot read {path}: {exc}", 2)
-    try:
-        result = connect(args).policy_validate(config)
-    except GuardianError as exc:
-        return fail(str(exc))
-    emit(result, args)
-    ok = bool((result or {}).get("isValid", True))
-    return 0 if ok else 1
+        unavailable = [t for t in _tool_report(client, client.policy_import_preview(path)) if not t["available"]]
+    except GuardianError:
+        return exc
+    if not unavailable:
+        return exc
+    listing = "; ".join(f"{t['name'] or 'unnamed'} ({t['messageId']})" for t in unavailable)
+    return GuardianError(
+        f"{exc}",
+        exc.status,
+        exc.body,
+        hint=f"this bundle references {len(unavailable)} tool(s) this instance cannot "
+        f"resolve: {listing}. A policy references tools by Hedera message id, and only "
+        "a published tool can be referenced. Either import and publish the tool here "
+        "first (`gdn tool import --message <id>` then `gdn tool publish`), or remap the "
+        "reference with `gdn policy import <bundle> --tool <oldId>=<localId>`",
+    )
 
 
-def cmd_policy_delete(args) -> int:
-    if not args.yes:
-        return fail("refusing to delete without --yes", 2)
-    try:
-        return emit(connect(args).policy_delete(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_policy_export(args) -> int:
-    try:
-        blob = connect(args).policy_export(args.policy_id)
-    except (GuardianError, OSError) as exc:
-        return fail(str(exc))
-    out = args.out or f"{args.policy_id}.policy"
-    with open(out, "wb") as fh:
-        fh.write(blob)
-    return emit({"policyId": args.policy_id, "file": out, "bytes": len(blob)}, args)
-
-
-def cmd_policy_dry_run(args) -> int:
-    try:
-        return emit(connect(args).dry_run(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_policy_draft(args) -> int:
-    try:
-        return emit(connect(args).draft(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_policy_artifacts(args) -> int:
-    try:
-        return emit(connect(args).artifacts(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_policy_restart(args) -> int:
-    try:
-        return emit(connect(args).restart(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_user_create(args) -> int:
-    try:
-        return emit(connect(args).virtual_user(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_user_list(args) -> int:
-    try:
-        return emit(connect(args).virtual_users(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-def cmd_user_login(args) -> int:
-    try:
-        return emit(connect(args).virtual_login(args.policy_id, args.did), args)
-    except GuardianError as exc:
-        return fail(str(exc))
-
-
-# --------------------------------------------------------------------------
-# blocks and tests
-# --------------------------------------------------------------------------
-
-
-def cmd_block_show(args) -> int:
+def cmd_policy_import_message(args) -> Result:
     client = connect(args)
+    before = _policy_ids(client)
     try:
-        block = client.block_by_tag(args.policy_id, args.tag)
-        block_id = (block or {}).get("id")
-        state = client.block_state(args.policy_id, block_id) if block_id else None
-        return emit({"tag": args.tag, "id": block_id, "state": state}, args)
+        result = client.policy_import_message(args.message_id)
     except GuardianError as exc:
-        return fail(str(exc))
+        # Importing by message id needs two things: the Hedera message, and the
+        # policy file it points at on IPFS. An instance that can write to IPFS
+        # but not read it back fails here with a server-side null, and nothing
+        # in that message suggests where to look.
+        if exc.status >= 500:
+            raise GuardianError(
+                f"could not import {args.message_id}: {exc}",
+                exc.status,
+                exc.body,
+                hint="the Hedera message may be fine while the file it points at "
+                "is unreadable. Check the CID from the message with "
+                "`gdn raw GET /ipfs/file/<cid>`; if a public gateway serves it and "
+                "the instance does not, the instance's IPFS provider is the fault",
+            ) from exc
+        raise
+    return Result(_imported(result, args.message_id, before))
 
 
-def cmd_block_send(args) -> int:
-    if not os.path.exists(args.file):
-        return fail(f"no such file: {args.file}", 2)
+def _policy_ids(client: Guardian) -> set:
+    """Every policy id the account can see right now."""
     try:
-        with open(args.file, encoding="utf-8") as fh:
-            document = json.load(fh)
-    except (json.JSONDecodeError, OSError) as exc:
-        return fail(f"cannot read {args.file}: {exc}", 2)
-    try:
-        return emit(connect(args).send_to_tag(args.policy_id, args.tag, document), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+        return {p.get("id") for p in (client.policies() or []) if isinstance(p, dict)}
+    except GuardianError:
+        return set()
 
 
-def cmd_test_list(args) -> int:
-    try:
-        return emit(connect(args).tests(args.policy_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+def _imported(result: Any, source: str, before: Optional[set] = None) -> Any:
+    """Report what the import produced, and refuse to call nothing a success.
+
+    Both import routes answer with the account's whole policy catalogue rather
+    than the policy just imported, so counting the response calls every policy
+    on the instance a new one. The ids present beforehand are subtracted to
+    leave what actually arrived.
+    """
+    policies = result if isinstance(result, list) else _rows(result)
+    rows = [p for p in policies if isinstance(p, dict) and (p.get("id") or p.get("_id"))]
+    fresh = [p for p in rows if (p.get("id") or p.get("_id")) not in (before or set())]
+    # If nothing looks new, the route answered with only the import — trust it
+    # rather than reporting a success as a failure.
+    made = [
+        {
+            "id": p.get("id") or p.get("_id"),
+            "name": p.get("name"),
+            "status": p.get("status"),
+            "topicId": p.get("topicId"),
+            "version": p.get("version"),
+        }
+        for p in (fresh if fresh else rows if before is None else fresh)
+    ]
+    if not made:
+        raise GuardianError(
+            f"importing {source} produced no policy",
+            0,
+            result,
+            hint="check the bundle with `gdn policy preview <file>` first; a "
+            "bundle referencing a tool the instance does not hold imports nothing",
+        )
+    return {"imported": len(made), "policies": made}
 
 
-def cmd_test_add(args) -> int:
-    if not os.path.exists(args.file):
-        return fail(f"no such file: {args.file}", 2)
-    try:
-        return emit(connect(args).test_add(args.policy_id, args.file), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+def cmd_policy_update(args) -> Result:
+    """Replace a policy's configuration from a file.
+
+    The route overwrites name, version, description, roles and config from the
+    body, so a partial document silently blanks whatever it omits. The stored
+    policy is read first and the file merged over it.
+    """
+    client = connect(args)
+    config = _read_json(args.file)
+    if not isinstance(config, dict):
+        raise UsageError(f"{args.file} is not a policy object", "expected a JSON object")
+    current = client.policy(args.policy_id) or {}
+    merged = {**current, **config}
+    if not merged.get("config"):
+        raise UsageError(
+            f"{args.file} has no `config` and the policy has none either",
+            "a policy configuration is the block tree under the `config` key",
+        )
+    return Result(require(client.policy_update(args.policy_id, merged), "the updated policy"))
 
 
-def cmd_test_start(args) -> int:
-    try:
-        return emit(connect(args).test_start(args.policy_id, args.test_id), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+def _tool_report(client: Guardian, preview: Any) -> List[Dict[str, Any]]:
+    """For each tool a bundle needs, whether this instance can resolve it.
+
+    A bundle references its tools by Hedera message id rather than embedding
+    them, so an import is only as portable as the instance's ability to fetch
+    those tools. Checking up front turns a failed import into a list of what to
+    do first.
+    """
+    tools = (preview or {}).get("tools") if isinstance(preview, dict) else None
+    report = []
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        message_id = tool.get("messageId") or tool.get("oldMessageId") or ""
+        entry = {
+            "name": tool.get("name", ""),
+            "messageId": message_id,
+            "available": False,
+        }
+        if message_id:
+            try:
+                entry["available"] = client.tool_check(message_id)
+            except GuardianError as exc:
+                entry["available"] = False
+                entry["error"] = str(exc)
+        report.append(entry)
+    return report
 
 
-def cmd_test_details(args) -> int:
-    try:
-        result = connect(args).test_details(args.policy_id, args.test_id)
-    except GuardianError as exc:
-        return fail(str(exc))
-    emit(result, args)
+def cmd_policy_preview(args) -> Result:
+    client = connect(args)
+    preview = require(client.policy_import_preview(args.file), "the preview")
+    policy = (preview or {}).get("policy") or {}
+    tools = _tool_report(client, preview)
+    summary = {
+        "name": policy.get("name"),
+        "version": policy.get("version"),
+        "schemas": len((preview or {}).get("schemas") or []),
+        "tokens": len((preview or {}).get("tokens") or []),
+        "artifacts": len((preview or {}).get("artifacts") or []),
+        "tools": tools,
+        "toolsUnavailable": [t["messageId"] for t in tools if not t["available"]],
+    }
+    if args.full:
+        summary["preview"] = preview
+    if summary["toolsUnavailable"]:
+        # Not an error — the import can still be pointed at local equivalents —
+        # but it is the thing that will otherwise fail, so it is said plainly.
+        print(
+            "gdn: this bundle needs "
+            f"{len(summary['toolsUnavailable'])} tool(s) this instance cannot resolve; "
+            "import them first, or remap with `gdn policy import --tool old=new`",
+            file=sys.stderr,
+        )
+    return Result(summary)
+
+
+def cmd_policy_validate(args) -> Result:
+    """Validate a policy configuration, and exit non-zero when it is invalid.
+
+    The verdict is at `results.isValid`, not at the top level. Reading the top
+    level found nothing, defaulted to valid, and exited 0 for every policy ever
+    passed to it — including ones the same response listed errors for.
+    """
+    config = _read_json(args.file)
+    result = connect(args).policy_validate(config) or {}
+    results = result.get("results") if isinstance(result.get("results"), dict) else result
+    valid = results.get("isValid")
+    if valid is None:
+        raise GuardianError(
+            "the instance answered the validation without a verdict",
+            0,
+            result,
+            hint="expected `results.isValid`; this Guardian version may report it "
+            "elsewhere. Inspect the raw answer with `gdn raw POST /policies/validate "
+            f"--data {args.file}`",
+        )
+    summary = {
+        "isValid": bool(valid),
+        "errors": results.get("errors") or [],
+        "warnings": _tally(results.get("warnings")),
+        "blocks": len(results.get("blocks") or []),
+        "tools": len(results.get("tools") or []),
+        "modules": len(results.get("modules") or []),
+    }
+    if args.full:
+        summary["results"] = results
+    return Result(summary, 0 if valid else EXIT_FAILED)
+
+
+def _tally(messages: Any) -> Any:
+    """Collapse repeated messages to message-and-count.
+
+    A 259 block policy produces two hundred identical "no inbound links"
+    warnings. Printed one per line they bury the errors that matter; counted,
+    they take one line each and lose nothing.
+    """
+    if not isinstance(messages, list) or not messages:
+        return []
+    counts: Dict[str, int] = {}
+    for message in messages:
+        counts[str(message)] = counts.get(str(message), 0) + 1
+    return [
+        {"count": n, "message": m}
+        for m, n in sorted(counts.items(), key=lambda kv: -kv[1])
+    ]
+
+
+def cmd_policy_delete(args) -> Result:
+    _confirm(args, f"policy {args.policy_id}")
+    client = connect(args)
+    # Only a draft can be deleted. Checking here costs one read and replaces
+    # "Policy is not in draft status", eighty seconds into an async task, with
+    # an immediate answer that names the alternative.
+    status = (client.policy(args.policy_id) or {}).get("status") or "unknown"
+    if status not in ("DRAFT", "DEMO"):
+        raise UsageError(
+            f"only a draft policy can be deleted, and this one is {status}",
+            "a published policy is permanent — its Hedera messages cannot be "
+            "withdrawn. `gdn policy discontinue <policyId> --yes` retires it "
+            "instead. A dry run returns to draft with `gdn policy draft`",
+        )
+    return Result(client.policy_delete(args.policy_id, wait=not args.no_wait))
+
+
+def cmd_policy_export(args) -> Result:
+    client = connect(args)
+    if args.xlsx:
+        blob, suggested = client.policy_export_xlsx(args.policy_id)
+        default = f"{_safe_name(args.policy_id)}.xlsx"
+    else:
+        blob, suggested = client.policy_export(args.policy_id)
+        default = f"{_safe_name(args.policy_id)}.policy"
+    out = args.out or suggested or default
+    _write_file(out, blob)
+    return Result({"policyId": args.policy_id, "file": out, "bytes": len(blob)})
+
+
+def cmd_policy_dry_run(args) -> Result:
+    """Switch a policy into dry run, and say so only if it went.
+
+    `PUT /policies/{id}/dry-run` answers 200 with `isValid: false` when it
+    refuses, leaving the policy in draft. Every later dry-run call then fails
+    with "Policy is not in Dry Run", several steps away from the cause.
+    """
+    client = connect(args)
+    result = client.dry_run(args.policy_id) or {}
+    if result.get("isValid") is False:
+        errors = ((result.get("errors") or {}).get("errors")) or []
+        raise GuardianError(
+            "the policy is not valid, so it stayed in draft: "
+            + ("; ".join(str(e) for e in errors[:5]) or "no reason given"),
+            0,
+            result,
+            hint="fix the configuration and try again; `gdn policy validate` on "
+            "the exported config lists every error at once",
+        )
+    status = (client.policy(args.policy_id) or {}).get("status")
+    if status != "DRY-RUN":
+        raise GuardianError(
+            f"the call was accepted but the policy is {status}, not DRY-RUN",
+            0,
+            result,
+            hint="this happens when the policy failed to compile; check the "
+            "policy-service log on the instance",
+        )
+    return Result({"policyId": args.policy_id, "status": status})
+
+
+def cmd_policy_draft(args) -> Result:
+    client = connect(args)
+    client.draft(args.policy_id)
+    return Result({"policyId": args.policy_id, "status": (client.policy(args.policy_id) or {}).get("status")})
+
+
+def cmd_policy_publish(args) -> Result:
+    """Publish a policy to Hedera, and say so only if it actually published.
+
+    The publish task answers 200 with `isValid: false` when the policy fails
+    validation, and leaves it in draft — the same shape dry run uses to refuse.
+    Reporting that as a success is worse here than anywhere else, because the
+    caller's next step assumes a policy on Hedera that does not exist.
+    """
+    _confirm(args, f"publishing policy {args.policy_id} to Hedera (this spends HBAR and cannot be undone)")
+    client = connect(args)
+    result = client.policy_publish(args.policy_id, args.version, wait=not args.no_wait)
+    if args.no_wait:
+        return Result(result)
+
+    if isinstance(result, dict) and result.get("isValid") is False:
+        errors = ((result.get("errors") or {}).get("errors")) or []
+        raise GuardianError(
+            "the policy is not valid, so it stayed in draft and nothing reached Hedera: "
+            + ("; ".join(str(e) for e in errors[:5]) or "no reason given"),
+            0,
+            result,
+            hint="`gdn policy validate` on the exported config lists every error at once",
+        )
+
+    policy = client.policy(args.policy_id) or {}
+    status = policy.get("status")
+    # Guardian's published state is PUBLISH, not PUBLISHED. Both are accepted
+    # here so a rename upstream does not turn a success into a false alarm.
+    if status not in ("PUBLISH", "PUBLISHED"):
+        raise GuardianError(
+            f"the publish call was accepted but the policy is {status}",
+            0,
+            result,
+            hint="nothing was written to Hedera. The instance log for "
+            "guardian-service will say why the publish stopped",
+        )
+    return Result(
+        {
+            "policyId": args.policy_id,
+            "status": status,
+            "version": policy.get("version"),
+            "messageId": policy.get("messageId"),
+            "topicId": policy.get("topicId"),
+            "instanceTopicId": policy.get("instanceTopicId"),
+        }
+    )
+
+
+def cmd_policy_discontinue(args) -> Result:
+    _confirm(args, f"discontinuing policy {args.policy_id}")
+    return Result(connect(args).policy_discontinue(args.policy_id, args.date))
+
+
+def cmd_policy_artifacts(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "dry run artifacts").artifacts(args.policy_id))
+
+
+def cmd_policy_transactions(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "dry run transactions").transactions(args.policy_id))
+
+
+def cmd_policy_documents(args) -> Result:
+    return Result(
+        _running(connect(args), args.policy_id, "reading documents").policy_documents(args.policy_id, args.type, args.include, args.limit)
+    )
+
+
+def cmd_policy_navigation(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "navigation").policy_navigation(args.policy_id))
+
+
+def cmd_policy_groups(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "role groups").policy_groups(args.policy_id))
+
+
+def cmd_policy_tokens(args) -> Result:
+    return Result(connect(args).policy_tokens(args.policy_id))
+
+
+def cmd_policy_restart(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "restarting the dry run").restart(args.policy_id))
+
+
+def cmd_policy_categories(args) -> Result:
+    return Result(connect(args).methodology_categories())
+
+
+# --------------------------------------------------------------------------
+# virtual users
+# --------------------------------------------------------------------------
+
+
+def cmd_user_create(args) -> Result:
+    return Result(require(_running(connect(args), args.policy_id, "virtual users").virtual_user(args.policy_id), "the virtual user"))
+
+
+def cmd_user_list(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "virtual users").virtual_users(args.policy_id))
+
+
+def cmd_user_login(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "virtual users").virtual_login(args.policy_id, args.did))
+
+
+def cmd_user_role(args) -> Result:
+    return Result(connect(args).assign_group(args.policy_id, args.role))
+
+
+# --------------------------------------------------------------------------
+# blocks
+# --------------------------------------------------------------------------
+
+
+def cmd_block_about(args) -> Result:
+    catalogue = require(connect(args).blocks_about(), "the block catalogue")
+    if args.block_type:
+        entry = catalogue.get(args.block_type) if isinstance(catalogue, dict) else None
+        if entry is None:
+            near = sorted(
+                k for k in (catalogue or {}) if args.block_type.lower() in str(k).lower()
+            )
+            raise UsageError(
+                f"this instance has no block type {args.block_type!r}",
+                ("did you mean: " + ", ".join(near[:8])) if near else
+                "run `gdn block about` with no argument to list every block type",
+            )
+        return Result({args.block_type: entry})
+    if args.names:
+        return Result(sorted(catalogue)) if isinstance(catalogue, dict) else Result(catalogue)
+    return Result(catalogue)
+
+
+def _running(client: Guardian, policy_id: str, what: str) -> Guardian:
+    """Refuse a request that needs a policy Guardian has actually loaded.
+
+    Block state, virtual users, savepoints and recordings are served by the
+    running policy instance, not by the stored configuration. A draft has no
+    instance, so these routes answer 500 "Policy does not exist" — or, for the
+    block tree, do not answer at all and hang until the deadline. One cheap
+    read up front turns a sixty second wait into an accurate sentence.
+    """
+    status = (client.policy(policy_id) or {}).get("status") or "unknown"
+    if status in ("DRAFT", "DISCONTINUED"):
+        raise UsageError(
+            f"{what} needs a running policy, and this one is {status}",
+            "put it into dry run first with `gdn policy dry-run <policyId>`, or "
+            "publish it. Guardian serves these routes from the running instance, "
+            "and a draft has none",
+        )
+    return client
+
+
+def cmd_block_tree(args) -> Result:
+    client = _running(connect(args), args.policy_id, "the block tree")
+    return Result(require(client.block_tree(args.policy_id), "the block tree"))
+
+
+def cmd_block_map(args) -> Result:
+    client = _running(connect(args), args.policy_id, "the tag map")
+    return Result(
+        require(
+            client.tag_block_map(args.policy_id),
+            "the tag to block map",
+            "a policy with no tagged blocks has nothing to map; check it is in "
+            "dry run or published",
+        )
+    )
+
+
+def cmd_block_show(args) -> Result:
+    client = _running(connect(args), args.policy_id, "block state")
+    block = client.block_by_tag(args.policy_id, args.tag) or {}
+    block_id = block.get("id")
+    if not block_id:
+        raise GuardianError(
+            f"no block is tagged {args.tag!r} in this policy",
+            0,
+            block,
+            hint="`gdn block map <policyId>` lists every tag the policy defines",
+        )
+    return Result({"tag": args.tag, "id": block_id, "state": client.block_state(args.policy_id, block_id)})
+
+
+def cmd_block_send(args) -> Result:
+    document = _read_json(args.file)
+    client = _running(connect(args), args.policy_id, "submitting a document")
+    return Result(client.send_to_tag(args.policy_id, args.tag, document))
+
+
+def cmd_block_history(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "block history").block_history(args.policy_id, args.tag))
+
+
+def cmd_block_external(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "external data").external_data(args.policy_id, args.tag, _read_json(args.file)))
+
+
+# --------------------------------------------------------------------------
+# savepoints
+# --------------------------------------------------------------------------
+
+
+def cmd_savepoint_list(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "savepoints").savepoints(args.policy_id))
+
+
+def cmd_savepoint_create(args) -> Result:
+    client = _running(connect(args), args.policy_id, "savepoints")
+    return Result(require(client.savepoint_create(args.policy_id, args.name, args.path), "the savepoint"))
+
+
+def cmd_savepoint_rename(args) -> Result:
+    client = _running(connect(args), args.policy_id, "savepoints")
+    return Result(client.savepoint_rename(args.policy_id, args.savepoint_id, args.name))
+
+
+def cmd_savepoint_restore(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "savepoints").savepoint_restore(args.policy_id, args.savepoint_id))
+
+
+def cmd_savepoint_delete(args) -> Result:
+    _confirm(args, f"savepoint {args.savepoint_id}")
+    return Result(connect(args).savepoint_delete(args.policy_id, [args.savepoint_id], args.force))
+
+
+# --------------------------------------------------------------------------
+# recording and replay
+# --------------------------------------------------------------------------
+
+
+def cmd_record_status(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "recording").record_status(args.policy_id))
+
+
+def cmd_record_start(args) -> Result:
+    return Result(_running(connect(args), args.policy_id, "recording").record_start(args.policy_id))
+
+
+def cmd_record_stop(args) -> Result:
+    blob, suggested = connect(args).record_stop(args.policy_id)
+    out = args.out or suggested or f"{_safe_name(args.policy_id)}.record"
+    _write_file(out, blob)
+    return Result({"policyId": args.policy_id, "file": out, "bytes": len(blob)})
+
+
+def cmd_record_actions(args) -> Result:
+    return Result(connect(args).record_actions(args.policy_id))
+
+
+def cmd_replay_start(args) -> Result:
+    return Result(connect(args).replay_start(args.policy_id, args.file))
+
+
+def cmd_replay_stop(args) -> Result:
+    return Result(connect(args).replay_stop(args.policy_id))
+
+
+def cmd_replay_results(args) -> Result:
+    return Result(connect(args).replay_results(args.policy_id))
+
+
+def cmd_replay_details(args) -> Result:
+    return Result(connect(args).replay_details(args.policy_id))
+
+
+# --------------------------------------------------------------------------
+# recorded tests
+# --------------------------------------------------------------------------
+
+
+def cmd_test_list(args) -> Result:
+    return Result(connect(args).tests(args.policy_id))
+
+
+def cmd_test_add(args) -> Result:
+    return Result(connect(args).test_add(args.policy_id, args.file))
+
+
+def cmd_test_start(args) -> Result:
+    return Result(connect(args).test_start(args.policy_id, args.test_id))
+
+
+def cmd_test_stop(args) -> Result:
+    return Result(connect(args).test_stop(args.policy_id, args.test_id))
+
+
+def cmd_test_delete(args) -> Result:
+    _confirm(args, f"test {args.test_id}")
+    return Result(connect(args).test_delete(args.policy_id, args.test_id))
+
+
+def cmd_test_details(args) -> Result:
+    result = connect(args).test_details(args.policy_id, args.test_id)
+    if not result:
+        raise GuardianError(
+            f"test {args.test_id} has no result",
+            0,
+            hint="it may not have been run; `gdn test start` first, and note that "
+            "a run takes as long as the recorded session did",
+        )
     status = str((result or {}).get("status") or "").lower()
-    return 1 if status in ("failure", "failed", "error") else 0
+    failed = status in ("failure", "failed", "error", "stopped")
+    return Result(result, EXIT_FAILED if failed else 0)
+
+
+# --------------------------------------------------------------------------
+# tools, modules, artifacts, tokens
+# --------------------------------------------------------------------------
+
+
+def cmd_tool_list(args) -> Result:
+    return Result(connect(args).tools(limit=args.limit))
+
+
+def cmd_tool_show(args) -> Result:
+    return Result(require(connect(args).tool(args.tool_id), f"tool {args.tool_id}"))
+
+
+def cmd_tool_import(args) -> Result:
+    client = connect(args)
+    if args.message:
+        return Result(require(client.tool_import_message(args.message), "the imported tool"))
+    if not args.file:
+        raise UsageError(
+            "nothing to import",
+            "pass a bundle path, or --message <hederaMessageId> to pull a published tool",
+        )
+    return Result(require(client.tool_import_file(args.file), "the imported tool"))
+
+
+def cmd_tool_check(args) -> Result:
+    client = connect(args)
+    available = client.tool_check(args.message_id)
+    out: Dict[str, Any] = {"messageId": args.message_id, "available": available}
+    if available:
+        try:
+            preview = client.tool_preview_message(args.message_id) or {}
+            tool = preview.get("tool") or preview
+            out["name"] = tool.get("name")
+            out["version"] = tool.get("version")
+        except GuardianError as exc:
+            out["warning"] = str(exc)
+    return Result(out, 0 if available else EXIT_FAILED)
+
+
+def cmd_tool_preview(args) -> Result:
+    return Result(
+        require(
+            connect(args).tool_preview_message(args.message_id),
+            f"the preview of tool {args.message_id}",
+            "the Hedera message may be readable while the file it points at is "
+            "not; check the instance's IPFS gateway",
+        )
+    )
+
+
+def cmd_tool_export(args) -> Result:
+    blob, suggested = connect(args).tool_export(args.tool_id)
+    out = args.out or suggested or f"{_safe_name(args.tool_id)}.tool"
+    _write_file(out, blob)
+    return Result({"toolId": args.tool_id, "file": out, "bytes": len(blob)})
+
+
+def cmd_tool_validate(args) -> Result:
+    result = connect(args).tool_validate(_read_json(args.file)) or {}
+    results = result.get("results") if isinstance(result.get("results"), dict) else result
+    valid = bool(results.get("isValid"))
+    return Result(results, 0 if valid else EXIT_FAILED)
+
+
+def cmd_module_list(args) -> Result:
+    return Result(connect(args).modules(limit=args.limit))
+
+
+def cmd_module_show(args) -> Result:
+    return Result(require(connect(args).module(args.uuid), f"module {args.uuid}"))
+
+
+def cmd_module_import(args) -> Result:
+    return Result(require(connect(args).module_import_file(args.file), "the imported module"))
+
+
+def cmd_module_export(args) -> Result:
+    blob, suggested = connect(args).module_export(args.uuid)
+    out = args.out or suggested or f"{_safe_name(args.uuid)}.module"
+    _write_file(out, blob)
+    return Result({"uuid": args.uuid, "file": out, "bytes": len(blob)})
+
+
+def cmd_artifact_list(args) -> Result:
+    return Result(connect(args).policy_artifacts(args.policy))
+
+
+def cmd_artifact_upload(args) -> Result:
+    return Result(require(connect(args).artifact_upload(args.parent_id, args.file), "the upload"))
+
+
+def cmd_artifact_delete(args) -> Result:
+    _confirm(args, f"artifact {args.artifact_id}")
+    return Result(connect(args).artifact_delete(args.artifact_id))
+
+
+def cmd_token_list(args) -> Result:
+    return Result(connect(args).tokens(limit=args.limit))
+
+
+def cmd_token_show(args) -> Result:
+    return Result(require(connect(args).token(args.token_id), f"token {args.token_id}"))
+
+
+def cmd_task_show(args) -> Result:
+    client = connect(args)
+    if args.wait:
+        return Result({"taskId": args.task_id, "result": client.wait_for_task(args.task_id, args.wait)})
+    return Result(require(client.task(args.task_id), f"task {args.task_id}"))
+
+
+def cmd_trustchain_list(args) -> Result:
+    return Result(connect(args).trust_chains(limit=args.limit))
+
+
+def cmd_trustchain_show(args) -> Result:
+    return Result(require(connect(args).trust_chain(args.hash), f"trust chain {args.hash}"))
 
 
 # --------------------------------------------------------------------------
@@ -512,43 +1210,81 @@ def cmd_test_details(args) -> int:
 # --------------------------------------------------------------------------
 
 
-def cmd_raw(args) -> int:
+def cmd_raw(args) -> Result:
     body = None
     if args.data:
-        if os.path.exists(args.data):
-            with open(args.data, encoding="utf-8") as fh:
-                body = json.load(fh)
-        else:
-            try:
-                body = json.loads(args.data)
-            except json.JSONDecodeError:
-                return fail("--data is neither a readable file nor valid JSON", 2)
+        body = _read_json(args.data) if os.path.exists(args.data) else _parse_json(args.data)
+    params = {}
+    for pair in args.param or []:
+        key, _, value = pair.partition("=")
+        if not _:
+            raise UsageError(f"--param {pair!r} is not key=value", "write it as --param pageSize=10")
+        params[key] = value
+    args.anonymous = True
+    client = connect(args)
+    path = args.path if args.path.startswith("/") else "/" + args.path
+    return Result(client.request(args.method.upper(), path, body, params=params or None))
+
+
+# --------------------------------------------------------------------------
+# shared helpers
+# --------------------------------------------------------------------------
+
+
+def _read_json(path: str) -> Any:
+    if not os.path.exists(path):
+        raise UsageError(f"no such file: {path}", "check the path")
+    if os.path.isdir(path):
+        raise UsageError(f"{path} is a directory", "name the file itself")
     try:
-        return emit(connect(args).request(args.method.upper(), args.path, body), args)
-    except GuardianError as exc:
-        return fail(str(exc))
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except json.JSONDecodeError as exc:
+        raise UsageError(
+            f"{path} is not valid JSON: line {exc.lineno}, column {exc.colno}: {exc.msg}",
+            "fix the file, or pass a different one",
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise UsageError(f"{path} is not UTF-8 text", "a binary bundle goes to `policy import`") from exc
+    except OSError as exc:
+        raise UsageError(f"cannot read {path}: {exc.strerror or exc}", "check permissions") from exc
+
+
+def _parse_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise UsageError(
+            f"--data is neither a readable file nor valid JSON ({exc.msg})",
+            "quote it for the shell: --data '{\"key\":\"value\"}'",
+        ) from exc
+
+
+def _write_file(path: str, blob: bytes) -> None:
+    directory = os.path.dirname(os.path.abspath(path))
+    if not os.path.isdir(directory):
+        raise UsageError(f"no such directory: {directory}", "create it, or pass a different --out")
+    try:
+        with open(path, "wb") as handle:
+            handle.write(blob)
+    except OSError as exc:
+        raise UsageError(f"cannot write {path}: {exc.strerror or exc}", "check permissions") from exc
+
+
+def _safe_name(value: str) -> str:
+    """Make an identifier usable as a filename. IRIs contain slashes."""
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in str(value))[:80] or "download"
+
+
+def _confirm(args, what: str) -> None:
+    if getattr(args, "yes", False):
+        return
+    raise UsageError(f"refusing to touch {what} without --yes", "pass --yes to confirm")
 
 
 # --------------------------------------------------------------------------
 # parser
 # --------------------------------------------------------------------------
-
-
-class _Leaf:
-    """Wraps a subparser group so leaf commands inherit the shared flags."""
-
-    def __init__(self, group, common):
-        self._group = group
-        self._common = common
-
-    def add_parser(self, name: str, **kw):
-        kw.setdefault("parents", [])
-        kw["parents"] = [*kw["parents"], self._common]
-        return self._group.add_parser(name, **kw)
-
-
-def _leaf(group, common) -> "_Leaf":
-    return _Leaf(group, common)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -566,182 +1302,343 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common.add_argument(
         "--timeout", type=int, default=argparse.SUPPRESS,
-        help="seconds to wait for a response (default 60)",
+        help="seconds to wait for a response (default 60; imports and exports use 600)",
     )
 
-    p = argparse.ArgumentParser(
+    root = argparse.ArgumentParser(
         prog="gdn",
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         parents=[common],
     )
-    p.add_argument("--version", action="version", version=f"gdn {VERSION}")
-    _sub = p.add_subparsers(dest="command", required=True)
+    root.add_argument("--version", action="version", version=f"gdn {VERSION}")
+    top = root.add_subparsers(dest="command", required=True, metavar="<group>")
 
-    class _Sub:
-        """Adds the shared flags to every parser without repeating the list."""
+    def group(name: str, help_text: str):
+        parser = top.add_parser(name, help=help_text)
+        sub = parser.add_subparsers(dest="sub", required=True, metavar="<command>")
 
-        def add_parser(self, name: str, **kw):
-            kw.setdefault("parents", [])
-            kw["parents"] = [*kw["parents"], common]
-            return _sub.add_parser(name, **kw)
+        def add(cmd: str, cmd_help: str, setup: Optional[Callable] = None, func=None):
+            leaf = sub.add_parser(cmd, help=cmd_help, parents=[common])
+            if setup:
+                setup(leaf)
+            leaf.set_defaults(func=func)
+            return leaf
 
-    sub = _Sub()
+        return add
 
-    # auth
-    sp = sub.add_parser("login", help="authenticate and store a token")
-    sp.add_argument("--username")
-    sp.add_argument("--password", help="password, or - to read from the prompt or GUARDIAN_PASSWORD")
-    sp.set_defaults(func=cmd_login)
+    def single(name: str, help_text: str, setup: Optional[Callable] = None, func=None):
+        leaf = top.add_parser(name, help=help_text, parents=[common])
+        if setup:
+            setup(leaf)
+        leaf.set_defaults(func=func)
+        return leaf
 
-    sub.add_parser("logout", help="discard the stored token").set_defaults(func=cmd_logout)
-    sub.add_parser("whoami", help="show the authenticated account").set_defaults(func=cmd_whoami)
-    sub.add_parser("profiles", help="list configured instances").set_defaults(func=cmd_profiles)
-    sub.add_parser("ping", help="report which routes the instance exposes").set_defaults(func=cmd_ping)
+    def policy_arg(p):
+        p.add_argument("policy_id")
 
-    # schema
-    _schema = sub.add_parser("schema", help="schema operations").add_subparsers(dest="sub", required=True)
-    schema = _leaf(_schema, common)
-    s = schema.add_parser("list", help="list schemas; all of them unless a topic is named")
-    s.add_argument("--topic", help="a policy topic id")
-    s.add_argument("--policy", help="a policy id, whose topic is used")
-    s.set_defaults(func=cmd_schema_list)
+    def limit_arg(p):
+        p.add_argument("--limit", type=int, help="stop after this many rows (default: all of them)")
 
-    s = schema.add_parser("preview", help="validate a workbook without importing")
-    s.add_argument("file")
-    s.set_defaults(func=cmd_schema_preview)
+    # ---- session
+    def login_args(p):
+        p.add_argument("--username", help="username, or an account email on a hosted instance")
+        p.add_argument("--password", help="password, or - to read from GUARDIAN_PASSWORD or the prompt")
+        p.add_argument("--user-id", dest="user_id", help="which account, when one email addresses several")
 
-    s = schema.add_parser("import", help="import a workbook into a policy topic")
-    s.add_argument("file")
-    s.add_argument("--topic", help="a policy topic id")
-    s.add_argument("--policy", help="a policy id, whose topic is used")
-    s.add_argument("--dry-run", action="store_true", help="preview only, no topic needed")
-    s.set_defaults(func=cmd_schema_import)
+    single("login", "authenticate and store a session", login_args, cmd_login)
+    single("logout", "discard the stored session", None, cmd_logout)
+    single("whoami", "show the authenticated account", None, cmd_whoami)
+    single("profiles", "list configured instances", None, cmd_profiles)
+    single("use", "make a configured profile the current one",
+           lambda p: p.add_argument("name"), cmd_use)
+    single("about", "report the instance's Guardian version", None, cmd_about)
+    single("ping", "report what the instance exposes and what this account may use", None, cmd_ping)
 
-    s = schema.add_parser("export", help="export a schema as a workbook")
-    s.add_argument("schema_id")
-    s.add_argument("--out")
-    s.set_defaults(func=cmd_schema_export)
+    # ---- schema
+    schema = group("schema", "schemas and import workbooks")
 
-    # policy
-    _policy = sub.add_parser("policy", help="policy operations").add_subparsers(dest="sub", required=True)
-    policy = _leaf(_policy, common)
-    policy.add_parser("list", help="list policies").set_defaults(func=cmd_policy_list)
+    def topic_args(p):
+        p.add_argument("--topic", help="a policy topic id")
+        p.add_argument("--policy", help="a policy id, whose topic is used")
 
-    s = policy.add_parser("show", help="show one policy")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_policy_show)
+    schema("list", "list schemas; all of them unless a topic is named",
+           lambda p: (topic_args(p), limit_arg(p)), cmd_schema_list)
+    schema("show", "show one schema", lambda p: p.add_argument("schema_id"), cmd_schema_show)
+    schema("tree", "show a schema and its sub-schemas", lambda p: p.add_argument("schema_id"), cmd_schema_tree)
+    schema("sample", "generate an example document for a schema",
+           lambda p: p.add_argument("schema_id"), cmd_schema_sample)
+    schema("preview", "validate a workbook without importing", lambda p: p.add_argument("file"), cmd_schema_preview)
+    schema("import", "import a workbook into a policy topic",
+           lambda p: (p.add_argument("file"), topic_args(p),
+                      p.add_argument("--dry-run", action="store_true", help="preview only, no topic needed")),
+           cmd_schema_import)
+    schema("export", "export a schema as a workbook",
+           lambda p: (p.add_argument("schema_id"), p.add_argument("--out")), cmd_schema_export)
+    schema("template", "download the empty import workbook",
+           lambda p: p.add_argument("--out"), cmd_schema_template)
+    schema("publish", "publish a schema",
+           lambda p: (p.add_argument("schema_id"), p.add_argument("--version", required=True)), cmd_schema_publish)
+    schema("delete", "delete a draft schema",
+           lambda p: (p.add_argument("schema_id"), p.add_argument("--yes", action="store_true")), cmd_schema_delete)
 
-    s = policy.add_parser("create", help="create a draft policy")
-    s.add_argument("--name", required=True)
-    s.add_argument("--description", required=True)
-    s.add_argument("--role", action="append", help="policy role (repeatable)")
-    s.set_defaults(func=cmd_policy_create)
+    # ---- policy
+    policy = group("policy", "policies and their lifecycle")
+    policy("list", "list policies", limit_arg, cmd_policy_list)
+    policy("show", "show one policy", policy_arg, cmd_policy_show)
+    policy("create", "create a draft policy",
+           lambda p: (p.add_argument("--name", required=True), p.add_argument("--description", required=True),
+                      p.add_argument("--role", action="append", help="policy role (repeatable)")),
+           cmd_policy_create)
+    policy("import", "import a .policy bundle or .xlsx",
+           lambda p: (p.add_argument("file"),
+                      p.add_argument("--tool", action="append",
+                                     metavar="OLD=NEW",
+                                     help="remap a tool the bundle references to one published "
+                                          "here, by Hedera message id (repeatable)")),
+           cmd_policy_import)
+    policy("import-message", "import a published policy by Hedera message id",
+           lambda p: p.add_argument("message_id"), cmd_policy_import_message)
+    policy("update", "replace a policy's configuration from a file",
+           lambda p: (policy_arg(p), p.add_argument("file", help="JSON with a `config` block tree")),
+           cmd_policy_update)
+    policy("preview", "inspect a bundle, and check the tools it needs resolve here",
+           lambda p: (p.add_argument("file"),
+                      p.add_argument("--full", action="store_true", help="include the whole preview")),
+           cmd_policy_preview)
+    policy("validate", "validate a policy config file; exits 1 when invalid",
+           lambda p: (p.add_argument("file"),
+                      p.add_argument("--full", action="store_true", help="include the whole validation report")),
+           cmd_policy_validate)
+    policy("export", "export a policy bundle",
+           lambda p: (policy_arg(p), p.add_argument("--out"),
+                      p.add_argument("--xlsx", action="store_true", help="export as a workbook instead")),
+           cmd_policy_export)
+    policy("delete", "delete a draft policy",
+           lambda p: (policy_arg(p), p.add_argument("--yes", action="store_true", help="confirm the deletion"),
+                      p.add_argument("--no-wait", action="store_true", help="return the task id without waiting")),
+           cmd_policy_delete)
+    policy("dry-run", "switch a policy into dry run", policy_arg, cmd_policy_dry_run)
+    policy("draft", "return a policy to draft", policy_arg, cmd_policy_draft)
+    policy("publish", "publish a policy to Hedera",
+           lambda p: (policy_arg(p), p.add_argument("--version", required=True),
+                      p.add_argument("--yes", action="store_true"),
+                      p.add_argument("--no-wait", action="store_true")),
+           cmd_policy_publish)
+    policy("discontinue", "discontinue a published policy",
+           lambda p: (policy_arg(p), p.add_argument("--date"), p.add_argument("--yes", action="store_true")),
+           cmd_policy_discontinue)
+    policy("restart", "reset dry run state", policy_arg, cmd_policy_restart)
+    policy("artifacts", "documents produced during dry run", policy_arg, cmd_policy_artifacts)
+    policy("transactions", "simulated Hedera transactions from the dry run", policy_arg, cmd_policy_transactions)
+    policy("documents", "documents the policy holds",
+           lambda p: (policy_arg(p), p.add_argument("--type", default="VC", choices=["VC", "VP", "DID"]),
+                      p.add_argument("--include", action="store_true", help="include the document bodies"),
+                      p.add_argument("--limit", type=int, default=100)),
+           cmd_policy_documents)
+    policy("navigation", "the policy's navigation, per role", policy_arg, cmd_policy_navigation)
+    policy("groups", "role groups in the policy", policy_arg, cmd_policy_groups)
+    policy("tokens", "tokens the policy mints", policy_arg, cmd_policy_tokens)
+    policy("categories", "methodology categories this instance knows", None, cmd_policy_categories)
 
-    s = policy.add_parser("import", help="import a .policy bundle or .xlsx")
-    s.add_argument("file")
-    s.set_defaults(func=cmd_policy_import)
+    # ---- virtual users
+    user = group("user", "dry run virtual users")
+    user("create", "create a virtual user", policy_arg, cmd_user_create)
+    user("list", "list virtual users", policy_arg, cmd_user_list)
+    user("login", "act as a virtual user",
+         lambda p: (policy_arg(p), p.add_argument("did")), cmd_user_login)
+    user("role", "put the current virtual user into a policy role",
+         lambda p: (policy_arg(p), p.add_argument("role")), cmd_user_role)
 
-    s = policy.add_parser("validate", help="validate a policy config file")
-    s.add_argument("file")
-    s.set_defaults(func=cmd_policy_validate)
+    # ---- blocks
+    block = group("block", "workflow blocks")
+    block("about", "the block types this instance knows",
+          lambda p: (p.add_argument("block_type", nargs="?", help="describe one block type"),
+                     p.add_argument("--names", action="store_true", help="just the names")),
+          cmd_block_about)
+    block("tree", "the whole block tree of a policy", policy_arg, cmd_block_tree)
+    block("map", "every tag in the policy against its block id", policy_arg, cmd_block_map)
+    block("show", "resolve a block by tag and read its state",
+          lambda p: (policy_arg(p), p.add_argument("tag")), cmd_block_show)
+    block("send", "submit a document to a block by tag",
+          lambda p: (policy_arg(p), p.add_argument("tag"), p.add_argument("file", help="JSON document")),
+          cmd_block_send)
+    block("history", "what a block has seen during the dry run",
+          lambda p: (policy_arg(p), p.add_argument("tag")), cmd_block_history)
+    block("external", "push external measurement data to a block",
+          lambda p: (policy_arg(p), p.add_argument("tag"), p.add_argument("file", help="JSON document")),
+          cmd_block_external)
 
-    s = policy.add_parser("delete", help="delete a draft policy")
-    s.add_argument("policy_id")
-    s.add_argument("--yes", action="store_true", help="confirm the deletion")
-    s.set_defaults(func=cmd_policy_delete)
+    # ---- savepoints
+    savepoint = group("savepoint", "dry run savepoints")
+    savepoint("list", "list savepoints", policy_arg, cmd_savepoint_list)
+    savepoint("create", "freeze the current dry run state",
+              lambda p: (policy_arg(p), p.add_argument("--name", required=True),
+                         p.add_argument("--path", action="append",
+                                        help="position in the savepoint branch tree (repeatable)")),
+              cmd_savepoint_create)
+    savepoint("restore", "rewind the dry run to a savepoint",
+              lambda p: (policy_arg(p), p.add_argument("savepoint_id")), cmd_savepoint_restore)
+    savepoint("rename", "rename a savepoint",
+              lambda p: (policy_arg(p), p.add_argument("savepoint_id"), p.add_argument("--name", required=True)),
+              cmd_savepoint_rename)
+    savepoint("delete", "delete a savepoint",
+              lambda p: (policy_arg(p), p.add_argument("savepoint_id"),
+                         p.add_argument("--yes", action="store_true"),
+                         p.add_argument("--force", action="store_true",
+                                        help="delete even the currently selected savepoint")),
+              cmd_savepoint_delete)
 
-    s = policy.add_parser("export", help="export a policy bundle")
-    s.add_argument("policy_id")
-    s.add_argument("--out")
-    s.set_defaults(func=cmd_policy_export)
+    # ---- recording
+    record = group("record", "record a dry run session and replay it")
+    record("status", "is this policy recording or replaying", policy_arg, cmd_record_status)
+    record("start", "start recording", policy_arg, cmd_record_start)
+    record("stop", "stop recording and save the file",
+           lambda p: (policy_arg(p), p.add_argument("--out")), cmd_record_stop)
+    record("actions", "the actions recorded so far", policy_arg, cmd_record_actions)
+    record("replay", "replay a recording against this policy",
+           lambda p: (policy_arg(p), p.add_argument("file")), cmd_replay_start)
+    record("replay-stop", "stop a replay in progress", policy_arg, cmd_replay_stop)
+    record("results", "the result of the last replay", policy_arg, cmd_replay_results)
+    record("details", "step-by-step detail of the last replay", policy_arg, cmd_replay_details)
 
-    s = policy.add_parser("dry-run", help="switch a policy into dry run")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_policy_dry_run)
+    # ---- tests
+    test = group("test", "recorded policy tests")
+    test("list", "list tests attached to a policy", policy_arg, cmd_test_list)
+    test("add", "attach a recorded test",
+         lambda p: (policy_arg(p), p.add_argument("file")), cmd_test_add)
+    test("start", "replay a recorded test",
+         lambda p: (policy_arg(p), p.add_argument("test_id")), cmd_test_start)
+    test("stop", "stop a running test",
+         lambda p: (policy_arg(p), p.add_argument("test_id")), cmd_test_stop)
+    test("details", "read a test result; exits 1 on failure",
+         lambda p: (policy_arg(p), p.add_argument("test_id")), cmd_test_details)
+    test("delete", "remove a test",
+         lambda p: (policy_arg(p), p.add_argument("test_id"), p.add_argument("--yes", action="store_true")),
+         cmd_test_delete)
 
-    s = policy.add_parser("draft", help="return a policy to draft")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_policy_draft)
+    # ---- tools and modules
+    tool = group("tool", "methodology tools")
+    tool("list", "list tools", limit_arg, cmd_tool_list)
+    tool("show", "show one tool", lambda p: p.add_argument("tool_id"), cmd_tool_show)
+    tool("import", "import a tool bundle, or pull a published one by message id",
+         lambda p: (p.add_argument("file", nargs="?"),
+                    p.add_argument("--message", help="Hedera message id of a published tool")),
+         cmd_tool_import)
+    tool("check", "can this instance resolve a published tool; exits 1 when not",
+         lambda p: p.add_argument("message_id"), cmd_tool_check)
+    tool("preview", "inspect a published tool by Hedera message id",
+         lambda p: p.add_argument("message_id"), cmd_tool_preview)
+    tool("export", "export a tool bundle",
+         lambda p: (p.add_argument("tool_id"), p.add_argument("--out")), cmd_tool_export)
+    tool("validate", "validate a tool config; exits 1 when invalid",
+         lambda p: p.add_argument("file"), cmd_tool_validate)
 
-    s = policy.add_parser("artifacts", help="documents produced during dry run")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_policy_artifacts)
+    module = group("module", "policy modules")
+    module("list", "list modules", limit_arg, cmd_module_list)
+    module("show", "show one module", lambda p: p.add_argument("uuid"), cmd_module_show)
+    module("import", "import a module bundle", lambda p: p.add_argument("file"), cmd_module_import)
+    module("export", "export a module bundle",
+           lambda p: (p.add_argument("uuid"), p.add_argument("--out")), cmd_module_export)
 
-    s = policy.add_parser("restart", help="reset dry run state")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_policy_restart)
+    # ---- artifacts and tokens
+    artifact = group("artifact", "files attached to a policy or tool")
+    artifact("list", "list artifacts", lambda p: p.add_argument("--policy"), cmd_artifact_list)
+    artifact("upload", "attach a file to a policy or tool",
+             lambda p: (p.add_argument("parent_id"), p.add_argument("file")), cmd_artifact_upload)
+    artifact("delete", "remove an artifact",
+             lambda p: (p.add_argument("artifact_id"), p.add_argument("--yes", action="store_true")),
+             cmd_artifact_delete)
 
-    # virtual users
-    _user = sub.add_parser("user", help="dry run virtual users").add_subparsers(dest="sub", required=True)
-    user = _leaf(_user, common)
-    s = user.add_parser("create", help="create a virtual user")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_user_create)
+    token = group("token", "tokens")
+    token("list", "list tokens", limit_arg, cmd_token_list)
+    token("show", "show one token", lambda p: p.add_argument("token_id"), cmd_token_show)
 
-    s = user.add_parser("list", help="list virtual users")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_user_list)
+    trust = group("trustchain", "issued credentials and their provenance")
+    trust("list", "list trust chains", limit_arg, cmd_trustchain_list)
+    trust("show", "show one trust chain", lambda p: p.add_argument("hash"), cmd_trustchain_show)
 
-    s = user.add_parser("login", help="act as a virtual user")
-    s.add_argument("policy_id")
-    s.add_argument("did")
-    s.set_defaults(func=cmd_user_login)
+    # ---- tasks and escape hatch
+    single("task", "read an asynchronous task",
+           lambda p: (p.add_argument("task_id"),
+                      p.add_argument("--wait", type=int, nargs="?", const=300,
+                                     help="block until it finishes, up to N seconds")),
+           cmd_task_show)
 
-    # blocks
-    _block = sub.add_parser("block", help="workflow blocks").add_subparsers(dest="sub", required=True)
-    block = _leaf(_block, common)
-    s = block.add_parser("show", help="resolve a block by tag and read its state")
-    s.add_argument("policy_id")
-    s.add_argument("tag")
-    s.set_defaults(func=cmd_block_show)
+    single("raw", "call any endpoint directly",
+           lambda p: (p.add_argument("method"), p.add_argument("path", help="path under /api/v1, e.g. /policies"),
+                      p.add_argument("--data", help="JSON body, inline or a file path"),
+                      p.add_argument("--param", action="append", help="query parameter, key=value (repeatable)")),
+           cmd_raw)
 
-    s = block.add_parser("send", help="submit a document to a block by tag")
-    s.add_argument("policy_id")
-    s.add_argument("tag")
-    s.add_argument("file", help="JSON document to submit")
-    s.set_defaults(func=cmd_block_send)
+    def selftest_args(p):
+        p.add_argument("--write", action="store_true",
+                       help="also run the write lifecycle, which creates and deletes a policy")
+        p.add_argument("--bundle", help="a .policy bundle to exercise the import path with")
+        p.add_argument("--workbook", help="a schema .xlsx to exercise the schema path with")
+        p.add_argument("--keep", action="store_true", help="do not delete what the run created")
+        p.add_argument(
+            "--publish", action="store_true",
+            help="also publish to Hedera. Spends HBAR, and the published policy "
+                 "cannot be deleted afterwards — only discontinued",
+        )
 
-    # tests
-    _test = sub.add_parser("test", help="recorded policy tests").add_subparsers(dest="sub", required=True)
-    test = _leaf(_test, common)
-    s = test.add_parser("list", help="list tests attached to a policy")
-    s.add_argument("policy_id")
-    s.set_defaults(func=cmd_test_list)
+    single("selftest", "exercise every command against the instance and report pass/fail",
+           selftest_args, _selftest)
 
-    s = test.add_parser("add", help="attach a recorded test")
-    s.add_argument("policy_id")
-    s.add_argument("file")
-    s.set_defaults(func=cmd_test_add)
+    return root
 
-    s = test.add_parser("start", help="replay a recorded test")
-    s.add_argument("policy_id")
-    s.add_argument("test_id")
-    s.set_defaults(func=cmd_test_start)
 
-    s = test.add_parser("details", help="read a test result; exits 1 on failure")
-    s.add_argument("policy_id")
-    s.add_argument("test_id")
-    s.set_defaults(func=cmd_test_details)
+def _selftest(args) -> Result:
+    from .selftest import run  # imported lazily; the harness is not needed to use the CLI
 
-    # raw
-    s = sub.add_parser("raw", help="call any endpoint directly")
-    s.add_argument("method")
-    s.add_argument("path", help="path under /api/v1, e.g. /policies")
-    s.add_argument("--data", help="JSON body, inline or a file path")
-    s.set_defaults(func=cmd_raw)
+    data, code = run(args)
+    return Result(data, code)
 
-    return p
+
+# --------------------------------------------------------------------------
+# entry point
+# --------------------------------------------------------------------------
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
     try:
-        return args.func(args)
+        args = build_parser().parse_args(argv)
+    except SystemExit as exc:  # argparse already printed the reason
+        return EXIT_USAGE if exc.code else 0
+
+    try:
+        outcome = args.func(args)
+        if not isinstance(outcome, Result):
+            outcome = Result(outcome)
+        emit(outcome.data, args)
+        return outcome.code
+    except GuardianError as exc:
+        return fail(exc)
     except BrokenPipeError:
+        # A downstream `head` closed the pipe. Silence the interpreter's own
+        # complaint on the way out.
+        try:
+            sys.stdout.close()
+        except Exception:  # noqa: BLE001
+            pass
         return 0
     except KeyboardInterrupt:
+        print("gdn: interrupted", file=sys.stderr)
         return 130
+    except OSError as exc:
+        return fail(UsageError(f"{exc.strerror or exc}", "a local file or directory could not be used"))
+    except Exception as exc:  # noqa: BLE001
+        # Nothing should reach here. If something does, an agent still gets one
+        # actionable line rather than a traceback it cannot parse.
+        print(f"gdn: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print(
+            "  → this is a bug in gdn. Re-run with GDN_TRACE=1 for the traceback",
+            file=sys.stderr,
+        )
+        if os.environ.get("GDN_TRACE"):
+            raise
+        return EXIT_FAILED
 
 
 if __name__ == "__main__":

@@ -24,7 +24,10 @@ CONFIG_DIR = os.path.expanduser(os.environ.get("GUARDIAN_CONFIG_DIR", "~/.guardi
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 CREDENTIALS_PATH = os.path.join(CONFIG_DIR, "credentials.json")
 
-DEFAULT_URL = "https://guardian.carbonmarketshq.com"
+# No instance is baked in. A profile carries its own URL once `gdn login --url`
+# has been run; before that there is nothing sensible to guess, and guessing
+# wrong sends credentials to the wrong host.
+DEFAULT_URL = os.environ.get("GUARDIAN_DEFAULT_URL", "")
 
 
 def _ensure_dir() -> None:
@@ -94,7 +97,16 @@ def load_profile(name: Optional[str] = None) -> Profile:
     entry = creds.get(chosen) or {}
     url = os.environ.get("GUARDIAN_URL") or stored.get("url") or DEFAULT_URL
     username = os.environ.get("GUARDIAN_USERNAME") or stored.get("username") or ""
-    token = os.environ.get("GUARDIAN_TOKEN") or entry.get("token") or ""
+
+    # A token in the environment is an identity, not a hint. Falling back to
+    # the stored refresh token when it is rejected would quietly run the
+    # command as whoever logged in last, which is the wrong account and, for a
+    # deliberately scoped token, the wrong permissions.
+    env_token = os.environ.get("GUARDIAN_TOKEN")
+    if env_token:
+        return Profile(chosen, url, username, env_token, os.environ.get("GUARDIAN_REFRESH_TOKEN", ""))
+
+    token = entry.get("token") or ""
     refresh = os.environ.get("GUARDIAN_REFRESH_TOKEN") or entry.get("refreshToken") or ""
     return Profile(chosen, url, username, token, refresh)
 
@@ -123,6 +135,24 @@ def clear_token(profile_name: str) -> None:
     if profile_name in creds:
         del creds[profile_name]
         _write(CREDENTIALS_PATH, creds, private=True)
+
+
+def use_profile(name: str) -> Dict[str, Any]:
+    """Make a configured profile the current one.
+
+    Logging in switches instances as a side effect. Without a way to switch
+    back, the next command runs against whichever instance was authenticated
+    last, and the identifiers from the previous one all come back as
+    "Policy does not exist".
+    """
+    config = _read(CONFIG_PATH)
+    profiles = config.get("profiles") or {}
+    if name not in profiles:
+        known = ", ".join(sorted(profiles)) or "none"
+        raise KeyError(known)
+    config["current"] = name
+    _write(CONFIG_PATH, config)
+    return {"current": name, **profiles[name]}
 
 
 def list_profiles() -> Dict[str, Any]:
