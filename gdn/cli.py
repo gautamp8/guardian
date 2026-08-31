@@ -27,6 +27,7 @@ import argparse
 import getpass
 import json
 import os
+import re
 import sys
 from typing import Any, Callable, Dict, List, Optional
 
@@ -83,7 +84,7 @@ def _rows(data: Any) -> List[Dict[str, Any]]:
 
 
 TABLE_COLUMNS = (
-    "id", "name", "username", "role", "version", "status", "topicId",
+    "id", "name", "username", "did", "active", "role", "version", "status", "topicId",
     "messageId", "iri", "entity", "uuid", "endpoint", "tag", "blockType",
     "tokenId", "url", "profile", "ok", "command",
 )
@@ -662,15 +663,27 @@ def cmd_policy_preview(args) -> Result:
     return Result(summary)
 
 
+POLICY_ID = re.compile(r"^[0-9a-f]{24}$")
+
+
 def cmd_policy_validate(args) -> Result:
     """Validate a policy configuration, and exit non-zero when it is invalid.
 
     The verdict is at `results.isValid`, not at the top level. Reading the top
     level found nothing, defaulted to valid, and exited 0 for every policy ever
     passed to it — including ones the same response listed errors for.
+
+    The argument is a config file, or the id of a policy already on the
+    instance. Validating what is actually deployed is the common case, and
+    exporting the config by hand first was the only way to reach it.
     """
-    config = _read_json(args.file)
-    result = connect(args).policy_validate(config) or {}
+    target = args.file
+    client = connect(args)
+    if not os.path.exists(target) and POLICY_ID.match(target.strip()):
+        config = require(client.policy(target.strip()), f"policy {target}")
+    else:
+        config = _read_json(target)
+    result = client.policy_validate(config) or {}
     results = result.get("results") if isinstance(result.get("results"), dict) else result
     valid = results.get("isValid")
     if valid is None:
@@ -881,7 +894,40 @@ def cmd_user_list(args) -> Result:
 
 
 def cmd_user_login(args) -> Result:
-    return Result(_running(connect(args), args.policy_id, "virtual users").virtual_login(args.policy_id, args.did))
+    """Switch the active virtual user.
+
+    Guardian's route takes a DID and answers 200 for a DID it does not know,
+    leaving every user inactive. `gdn user list --table` prints id and username
+    and not the DID, so the two values nearest to hand both failed silently.
+    Anything that identifies the user is accepted here and resolved against the
+    list, and the switch is confirmed before returning.
+    """
+    client = _running(connect(args), args.policy_id, "virtual users")
+    wanted = str(args.did).strip()
+    users = client.virtual_users(args.policy_id) or []
+    match = next(
+        (u for u in users
+         if wanted in (u.get("did"), u.get("id"), u.get("_id"), u.get("username"))),
+        None,
+    )
+    if match is None:
+        known = ", ".join(str(u.get("username") or u.get("id")) for u in users) or "none"
+        raise UsageError(
+            f"no virtual user matches {wanted!r} in policy {args.policy_id}",
+            f"name one of: {known}. `gdn user create <policyId>` adds another",
+        )
+    result = client.virtual_login(args.policy_id, match.get("did"))
+    active = [u for u in (result or []) if u.get("active")]
+    if not active:
+        raise GuardianError(
+            f"Guardian accepted the switch to {match.get('username') or wanted!r} "
+            "but left every virtual user inactive",
+            0,
+            result,
+            hint="the instance may have restarted the dry run; `gdn policy dry-run "
+            f"{args.policy_id}` and try again",
+        )
+    return Result(result)
 
 
 def cmd_user_role(args) -> Result:
@@ -1406,8 +1452,8 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: (p.add_argument("file"),
                       p.add_argument("--full", action="store_true", help="include the whole preview")),
            cmd_policy_preview)
-    policy("validate", "validate a policy config file; exits 1 when invalid",
-           lambda p: (p.add_argument("file"),
+    policy("validate", "validate a policy config file or a policy id; exits 1 when invalid",
+           lambda p: (p.add_argument("file", metavar="file|policyId"),
                       p.add_argument("--full", action="store_true", help="include the whole validation report")),
            cmd_policy_validate)
     policy("export", "export a policy bundle",
@@ -1446,7 +1492,7 @@ def build_parser() -> argparse.ArgumentParser:
     user("create", "create a virtual user", policy_arg, cmd_user_create)
     user("list", "list virtual users", policy_arg, cmd_user_list)
     user("login", "act as a virtual user",
-         lambda p: (policy_arg(p), p.add_argument("did")), cmd_user_login)
+         lambda p: (policy_arg(p), p.add_argument("did", metavar="did|username|id")), cmd_user_login)
     user("role", "put the current virtual user into a policy role",
          lambda p: (policy_arg(p), p.add_argument("role")), cmd_user_role)
 

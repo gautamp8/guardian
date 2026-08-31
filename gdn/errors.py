@@ -88,6 +88,56 @@ def html_summary(text: str) -> str:
     return stripped[:120] or "an HTML page with no title"
 
 
+_EMBEDDED_JSON = re.compile(r"\{.*\}", re.DOTALL)
+
+
+def schema_validation_detail(text: str) -> str:
+    """Render Guardian's schema-validation refusal as one line per bad field.
+
+    Guardian answers a rejected document with the whole ajv report embedded in
+    `message` as text: `Error: {"type":"JSON_SCHEMA_VALIDATION_ERROR",
+    "details":[...]}`. Truncated to fit an error line it named the first field
+    and dropped the rest, so a caller fixed one field per round trip. The paths
+    are the entire actionable content of that answer, so all of them are kept.
+    """
+    match = _EMBEDDED_JSON.search(text or "")
+    if not match:
+        return ""
+    blob = match.group(0)
+    # The report is often followed by other text; shrink to the longest prefix
+    # that parses.
+    report = None
+    for end in range(len(blob), 1, -1):
+        try:
+            report = json.loads(blob[:end])
+            break
+        except ValueError:
+            continue
+    if not isinstance(report, dict) or report.get("type") != "JSON_SCHEMA_VALIDATION_ERROR":
+        return ""
+    details = report.get("details")
+    if not isinstance(details, list) or not details:
+        return ""
+    lines = []
+    for entry in details:
+        if not isinstance(entry, dict):
+            continue
+        where = entry.get("instancePath") or "<document root>"
+        why = entry.get("message") or entry.get("keyword") or "is invalid"
+        params = entry.get("params")
+        if isinstance(params, dict) and params.get("missingProperty"):
+            why = f"missing required property '{params['missingProperty']}'"
+        lines.append(f"{where}: {why}")
+    seen, unique = set(), []
+    for line in lines:
+        if line not in seen:
+            seen.add(line)
+            unique.append(line)
+    head = f"the document does not match the block's schema ({len(unique)} problem"
+    head += "s)" if len(unique) != 1 else ")"
+    return head + "\n" + "\n".join("    - " + line for line in unique)
+
+
 def detail_of(parsed: Any) -> str:
     """Pull the human part out of whatever the server sent.
 
@@ -110,6 +160,9 @@ def detail_of(parsed: Any) -> str:
     if isinstance(message, dict):
         return detail_of(message)
     if isinstance(message, str) and message:
+        schema_detail = schema_validation_detail(message)
+        if schema_detail:
+            return schema_detail
         return message[:400]
 
     error = parsed.get("error")

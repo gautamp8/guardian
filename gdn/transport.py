@@ -578,12 +578,33 @@ class Transport:
             )
 
         if status == 422:
+            # A block that refuses a document names every field it objected to,
+            # and the next action is to fix those fields -- not to reconsider
+            # how the body was encoded.
+            schema_refusal = detail.startswith("the document does not match")
+            # "Block Unavailable" is a visibility answer, not an encoding one: the
+            # active user is not in a role that can see the block, or the workflow
+            # has not reached it.
+            if "Block Unavailable" in detail:
+                return GuardianError(
+                    f"the block is not available to the current user ({path})",
+                    status,
+                    parsed,
+                    hint="the active virtual user has no role that can see this block, or "
+                    "the workflow has not reached it. `gdn user list <policyId>` shows who "
+                    "is active; `gdn block show <policyId> \"Choose Role\"` lists the roles",
+                )
             return GuardianError(
                 f"the request body was rejected ({path})" + (f": {detail}" if detail else ""),
                 status,
                 parsed,
-                hint="on an upload route this usually means the body was sent as "
-                "multipart form data; Guardian wants the raw bytes",
+                hint=(
+                    "fix the fields listed above; `gdn schema sample` prints a "
+                    "document the block accepts"
+                    if schema_refusal
+                    else "on an upload route this usually means the body was sent as "
+                    "multipart form data; Guardian wants the raw bytes"
+                ),
             )
 
         if status in RETRY_STATUSES:

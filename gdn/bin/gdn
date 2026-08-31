@@ -27,4 +27,8 @@ if [ -z "$root" ]; then
   exit 2
 fi
 
-PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m gdn "$@"
+# PYTHONSAFEPATH keeps the current directory off sys.path. Without it `python3 -m`
+# puts cwd ahead of PYTHONPATH, so a `gdn/` directory in whatever directory you
+# happened to be standing in wins over the one this script just located — which
+# silently ran a different version of the CLI depending on your shell's cwd.
+PYTHONSAFEPATH=1 PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m gdn "$@"
