@@ -982,7 +982,18 @@ def cmd_user_role(args) -> Result:
     """
     client = _running(connect(args), args.policy_id, "assigning a role")
 
-    roles_tag, roles_state = _roles_block(client, args.policy_id)
+    # Guardian answers 503 "Block Unavailable" for a few seconds after a virtual
+    # user is created, while it builds that user's view. Nothing has been
+    # written, so waiting is the whole fix; making the caller retry by hand is
+    # just passing on a delay we can absorb.
+    for attempt in range(6):
+        try:
+            roles_tag, roles_state = _roles_block(client, args.policy_id)
+            break
+        except GuardianError as exc:
+            if exc.status != 503 or attempt == 5:
+                raise
+            time.sleep(2)
     if roles_tag is None:
         # The roles block disappears once the active user holds a role, so this
         # is usually "already assigned" rather than "policy has no roles". Saying
