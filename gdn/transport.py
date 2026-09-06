@@ -66,6 +66,21 @@ PAGE_SIZE = 500
 # Reads are replayed when the edge is between restarts. Writes never are: a
 # POST that reached the application and then lost its response would be
 # repeated, and Guardian has no idempotency key to make that safe.
+def _body_hint(schema_refusal: bool, detail: str) -> str:
+    """What to do about a 400 on a write, by what Guardian actually said."""
+    if schema_refusal:
+        return ("fix the fields listed above; `gdn schema sample` prints a "
+                "document the block accepts")
+    if "Document is not found" in (detail or ""):
+        # A buttonBlockAddon identifies its target by id, not by value. Passing
+        # the grid row you just read -- the obvious thing -- gets this, and the
+        # upload hint sends you somewhere unrelated.
+        return ('an approve/reject button takes {"documentId": "<id>"}, not the '
+                'grid row itself; take the id from `gdn block show <policyId> <gridTag>`')
+    return ("on an upload route this usually means the body was sent as "
+            "multipart form data; Guardian wants the raw bytes")
+
+
 RETRY_STATUSES = (502, 503, 504)
 RETRY_METHODS = ("GET", "HEAD")
 RETRY_BACKOFF = (1.0, 3.0)
@@ -598,16 +613,24 @@ class Transport:
                 f"the request body was rejected ({path})" + (f": {detail}" if detail else ""),
                 status,
                 parsed,
-                hint=(
-                    "fix the fields listed above; `gdn schema sample` prints a "
-                    "document the block accepts"
-                    if schema_refusal
-                    else "on an upload route this usually means the body was sent as "
-                    "multipart form data; Guardian wants the raw bytes"
-                ),
+                hint=_body_hint(schema_refusal, detail),
             )
 
         if status in RETRY_STATUSES:
+            # Guardian answers 503 "Block Unavailable" while it is still
+            # resolving a block for the caller -- typically right after a
+            # virtual user is created or changes role. That is not a gateway
+            # fault, and the gateway hint sends the reader to look at the
+            # wrong thing. The write did not happen, so it is safe to retry.
+            if "Block Unavailable" in (detail or ""):
+                return GuardianError(
+                    f"the block is not resolved yet for this user ({path})",
+                    status,
+                    parsed,
+                    hint="Guardian is still building this user's view of the policy, "
+                    "which happens for a few seconds after a virtual user is created "
+                    "or takes a role. Nothing was written; run the same command again",
+                )
             return GuardianError(
                 f"HTTP {status} on {path}" + (f": {detail}" if detail else ""),
                 status,

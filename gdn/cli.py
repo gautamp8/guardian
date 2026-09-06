@@ -29,6 +29,7 @@ import json
 import os
 import re
 import sys
+import time
 from typing import Any, Callable, Dict, List, Optional
 
 from .client import Guardian
@@ -76,9 +77,21 @@ def _rows(data: Any) -> List[Dict[str, Any]]:
     if isinstance(data, list):
         return [r for r in data if isinstance(r, dict)]
     if isinstance(data, dict):
-        for key in ("items", "data", "results", "schemas", "policies"):
+        for key in ("items", "data", "results", "schemas", "policies", "endpoints"):
             if isinstance(data.get(key), list):
                 return [r for r in data[key] if isinstance(r, dict)]
+        # A payload whose substance is one nested collection -- `ping`'s endpoint
+        # probes, `profiles`' profiles -- used to table only its scalar summary,
+        # so the command's whole point never reached --table.
+        nested = [(k, v) for k, v in data.items()
+                  if isinstance(v, list) and v and all(isinstance(x, dict) for x in v)]
+        if len(nested) == 1:
+            return nested[0][1]
+        mapped = [(k, v) for k, v in data.items()
+                  if isinstance(v, dict) and v and all(isinstance(x, dict) for x in v.values())]
+        if len(mapped) == 1:
+            key, value = mapped[0]
+            return [{"name": n, **spec} for n, spec in value.items()]
         return [data]
     return []
 
@@ -86,7 +99,8 @@ def _rows(data: Any) -> List[Dict[str, Any]]:
 TABLE_COLUMNS = (
     "id", "name", "username", "did", "active", "role", "version", "status", "topicId",
     "messageId", "iri", "entity", "uuid", "endpoint", "tag", "blockType",
-    "tokenId", "url", "profile", "ok", "command",
+    "tokenId", "url", "profile", "ok", "command", "available", "note", "current",
+    "authenticated",
 )
 
 
@@ -98,11 +112,15 @@ def _table(data: Any) -> None:
     cols = [c for c in TABLE_COLUMNS if any(c in r for r in rows)]
     if not cols:
         cols = sorted({k for r in rows for k in r if not isinstance(r[k], (dict, list))})[:6]
-    widths = {c: max([len(c)] + [len(str(r.get(c, ""))[:44]) for r in rows]) for c in cols}
+    # A DID or an IRI truncated to fit is worse than a wide column: it looks
+    # like a value you can copy back into the next command, and it is not.
+    def cap(col: str) -> int:
+        return 120 if col in ("did", "iri", "url", "endpoint", "id", "messageId") else 44
+    widths = {c: max([len(c)] + [len(str(r.get(c, ""))[:cap(c)]) for r in rows]) for c in cols}
     print("  ".join(c.upper().ljust(widths[c]) for c in cols))
     print("  ".join("-" * widths[c] for c in cols))
     for r in rows:
-        print("  ".join(str(r.get(c, ""))[:44].ljust(widths[c]) for c in cols))
+        print("  ".join(str(r.get(c, ""))[:cap(c)].ljust(widths[c]) for c in cols))
     print(f"\n{len(rows)} row(s)")
 
 
@@ -233,7 +251,17 @@ def cmd_whoami(args) -> Result:
 
 
 def cmd_profiles(args) -> Result:
-    return Result(list_profiles())
+    """The configured instances.
+
+    The payload keeps `current` and `config_path` at the top level, because
+    callers read them there; --table renders the profiles themselves, which is
+    what a human asked for and what the old table left out entirely.
+    """
+    listing = list_profiles()
+    current = listing.get("current")
+    for name, spec in (listing.get("profiles") or {}).items():
+        spec["current"] = name == current
+    return Result(listing)
 
 
 def cmd_use(args) -> Result:
@@ -900,7 +928,9 @@ def cmd_user_login(args) -> Result:
     leaving every user inactive. `gdn user list --table` prints id and username
     and not the DID, so the two values nearest to hand both failed silently.
     Anything that identifies the user is accepted here and resolved against the
-    list, and the switch is confirmed before returning.
+    list -- including an unambiguous DID prefix, because a DID copied out of a
+    table used to arrive truncated -- and the switch is confirmed before
+    returning.
     """
     client = _running(connect(args), args.policy_id, "virtual users")
     wanted = str(args.did).strip()
@@ -910,6 +940,17 @@ def cmd_user_login(args) -> Result:
          if wanted in (u.get("did"), u.get("id"), u.get("_id"), u.get("username"))),
         None,
     )
+    if match is None and len(wanted) > 12:
+        # A DID copied out of a narrow table arrives truncated. One unambiguous
+        # prefix is still an identification; two is not.
+        prefixed = [u for u in users if str(u.get("did") or "").startswith(wanted)]
+        if len(prefixed) == 1:
+            match = prefixed[0]
+        elif len(prefixed) > 1:
+            raise UsageError(
+                f"{wanted!r} matches {len(prefixed)} virtual users",
+                "pass the username, or the full DID",
+            )
     if match is None:
         known = ", ".join(str(u.get("username") or u.get("id")) for u in users) or "none"
         raise UsageError(
@@ -931,7 +972,87 @@ def cmd_user_login(args) -> Result:
 
 
 def cmd_user_role(args) -> Result:
-    return Result(connect(args).assign_group(args.policy_id, args.role))
+    """Put the active virtual user into a policy role.
+
+    POST /policies/{id}/groups is the multi-group registration route. On a
+    policy whose roles come from a policyRolesBlock it accepts the call, returns
+    {}, and assigns nothing -- which reads as success and leaves the workflow
+    exactly where it was. Drive the roles block instead, and check that the role
+    took rather than trusting the response.
+    """
+    client = _running(connect(args), args.policy_id, "assigning a role")
+
+    roles_tag, roles_state = _roles_block(client, args.policy_id)
+    if roles_tag is None:
+        # The roles block disappears once the active user holds a role, so this
+        # is usually "already assigned" rather than "policy has no roles". Saying
+        # "assigned" either way is how the old version reported a no-op as done.
+        raise UsageError(
+            "this policy is not offering a role to the active virtual user",
+            "the user most likely already holds one — `gdn user list <policyId>` "
+            "shows who is active, and `gdn user create <policyId>` adds a fresh "
+            "user who can still choose",
+        )
+    else:
+        offered = list(roles_state.get("roles") or [])
+        if offered and args.role not in offered:
+            raise UsageError(
+                f"this policy has no role {args.role!r}",
+                "it offers: " + ", ".join(offered),
+            )
+        client.send_to_tag(args.policy_id, roles_tag, {"role": args.role})
+
+    # Guardian answers the role request asynchronously; the block disappearing
+    # from the user's view is what tells us it took.
+    for _ in range(10):
+        time.sleep(1)
+        after = client.block_state_by_tag(args.policy_id, roles_tag) if roles_tag else None
+        if after is None or not (after.get("roles") or []):
+            break
+        if (after.get("groups") or after.get("groupMap")):
+            break
+    else:
+        raise GuardianError(
+            f"the role {args.role!r} was requested but the policy still offers it\n"
+            "  \u2192 the policy may require the registry to approve the role first; "
+            "`gdn block show <policyId> <rolesBlockTag>` shows the current state"
+        )
+    return Result({"policyId": args.policy_id, "role": args.role, "assigned": True,
+                   "via": roles_tag or "/policies/{id}/groups"})
+
+
+def _roles_block(client: Guardian, policy_id: str):
+    """The policy's policyRolesBlock, as (tag, state), or (None, {}).
+
+    Two calls, not one per tag: the tree carries id and blockType, the tag map
+    carries tag and id. Probing every tag's state costs one request each, which
+    on a policy with a couple of hundred blocks is minutes.
+    """
+    tree = client.block_tree(policy_id)
+    target_id = None
+
+    def walk(node):
+        nonlocal target_id
+        if target_id or not isinstance(node, dict):
+            return
+        if node.get("blockType") == "policyRolesBlock" and node.get("id"):
+            target_id = node["id"]
+            return
+        for child in (node.get("blocks") or []):
+            walk(child)
+
+    walk(tree)
+    if not target_id:
+        return None, {}
+    tags = client.tag_block_map(policy_id) or {}
+    tag = next((t for t, bid in tags.items() if bid == target_id), None)
+    if not tag:
+        return None, {}
+    try:
+        state = client.block_state_by_tag(policy_id, tag)
+    except GuardianError:
+        state = {}
+    return tag, (state if isinstance(state, dict) else {})
 
 
 # --------------------------------------------------------------------------
