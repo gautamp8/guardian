@@ -1665,14 +1665,25 @@ def cmd_policy_visibility(args) -> Result:
         client.virtual_login(args.policy_id, user.get("did"))
         for tag in grids:
             row = seen.setdefault(tag, {})
-            try:
-                state = (client.block_state_by_tag(args.policy_id, tag, retry=False) or {})
-                data = state.get("data")
-                row[name] = len(data) if isinstance(data, list) else ("n/a" if data is None else 1)
-            except GuardianError as exc:
-                # 403/503 here is the policy saying this role has no business seeing
-                # the block at all. That is a designed boundary, not a finding.
-                row[name] = "hidden" if exc.status in (403, 503) else f"error {exc.status}"
+            # Retries are off so an expected 503 does not cost two backoffs -- but a
+            # status of 0 is no answer at all (a timeout on a grid carrying a large
+            # mint, say), and that must not be recorded as if it were a reading.
+            for attempt in (0, 1):
+                try:
+                    state = (client.block_state_by_tag(args.policy_id, tag, retry=False) or {})
+                    data = state.get("data")
+                    row[name] = len(data) if isinstance(data, list) else ("n/a" if data is None else 1)
+                    break
+                except GuardianError as exc:
+                    # 403/503 here is the policy saying this role has no business
+                    # seeing the block at all: a designed boundary, not a finding.
+                    if exc.status in (403, 503):
+                        row[name] = "hidden"
+                        break
+                    if exc.status == 0 and attempt == 0:
+                        continue
+                    row[name] = f"error {exc.status}"
+                    break
 
     if active_before:
         for user in users:
@@ -1685,6 +1696,8 @@ def cmd_policy_visibility(args) -> Result:
     # Best row count any role gets for a grid; "hidden" everywhere means the grid
     # belongs to nobody who exists yet, which is not a finding.
     def best(tag):
+        # Only real readings count. "error N" is the absence of an answer, and
+        # folding it in as 0 would invent a blind role that was never observed.
         vals = [v for v in seen.get(tag, {}).values() if isinstance(v, int)]
         return max(vals) if vals else None
 
