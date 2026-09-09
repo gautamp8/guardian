@@ -92,6 +92,12 @@ def _rows(data: Any) -> List[Dict[str, Any]]:
         if len(mapped) == 1:
             key, value = mapped[0]
             return [{"name": n, **spec} for n, spec in value.items()]
+        # A flat name -> scalar map is a two-column table, not one row of N
+        # columns. `gdn block map` returns 251 tag -> block-id pairs; tabling it
+        # as a single row printed a screen-wide header and one line of ids.
+        if len(data) > 3 and all(isinstance(v, (str, int, float, bool, type(None)))
+                                 for v in data.values()):
+            return [{"name": k, "value": v} for k, v in data.items()]
         return [data]
     return []
 
@@ -100,7 +106,7 @@ TABLE_COLUMNS = (
     "id", "name", "username", "did", "active", "role", "version", "status", "topicId",
     "messageId", "iri", "entity", "uuid", "endpoint", "tag", "blockType",
     "tokenId", "url", "profile", "ok", "command", "available", "note", "current",
-    "authenticated",
+    "authenticated", "value",
 )
 
 
@@ -1011,13 +1017,36 @@ def cmd_user_role(args) -> Result:
                 f"this policy has no role {args.role!r}",
                 "it offers: " + ", ".join(offered),
             )
-        client.send_to_tag(args.policy_id, roles_tag, {"role": args.role})
+        # The retry above covers the read. The write needs it too, and needs
+        # more than a retry: Guardian can answer this POST 503 "Block
+        # Unavailable" and still assign the role. Failing here reported a
+        # completed assignment as an error. So on a 503 fall through to the
+        # verification below and let the policy's own state settle it.
+        for attempt in range(6):
+            try:
+                client.send_to_tag(args.policy_id, roles_tag, {"role": args.role})
+                break
+            except GuardianError as exc:
+                if exc.status != 503:
+                    raise
+                if attempt == 5:
+                    break
+                time.sleep(2)
 
     # Guardian answers the role request asynchronously; the block disappearing
     # from the user's view is what tells us it took.
     for _ in range(10):
         time.sleep(1)
-        after = client.block_state_by_tag(args.policy_id, roles_tag) if roles_tag else None
+        try:
+            after = client.block_state_by_tag(args.policy_id, roles_tag) if roles_tag else None
+        except GuardianError as exc:
+            # 503 "Block Unavailable" HERE means the roles block is no longer
+            # visible to this user -- which is exactly what taking a role does.
+            # Letting it escape reported a completed assignment as a failure,
+            # from gdn's own verification read rather than from the write.
+            if exc.status == 503:
+                break
+            raise
         if after is None or not (after.get("roles") or []):
             break
         if (after.get("groups") or after.get("groupMap")):
@@ -1476,6 +1505,94 @@ def _key_shape(payload: Any) -> Dict[Tuple[str, str], str]:
     return shape
 
 
+def cmd_policy_visibility(args) -> Result:
+    """Read every documents grid as every virtual user, and compare.
+
+    Every other check reads a policy as one account, usually the Standard Registry,
+    which sees everything. That is blind to the failure that matters most to a user:
+    a role that cannot see its own documents. The block answers 200 with an empty
+    list, which is indistinguishable from "nothing submitted yet".
+
+    VM0048 shipped with the project proponent unable to see the validation and
+    verification reports written about their own project -- registry 1 row, VVB 1
+    row, proponent 0 -- and nothing in the API said so.
+
+    Run it after a lifecycle has produced documents. Run it before, and every grid is
+    legitimately empty, which proves nothing.
+    """
+    client = _running(connect(args), args.policy_id, "reading grids as each role")
+
+    users = client.virtual_users(args.policy_id) or []
+    if not users:
+        raise UsageError(
+            "this policy has no virtual users",
+            "`gdn user create <policyId>` adds one; a visibility comparison needs "
+            "at least two roles",
+        )
+    active_before = next((u.get("username") for u in users if u.get("active")), None)
+
+    tags = client.tag_block_map(args.policy_id) or {}
+    grids = []
+    tree = client.block_tree(args.policy_id)
+    wanted = {"interfaceDocumentsSourceBlock"}
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        if node.get("blockType") in wanted and node.get("id"):
+            grids.append(node["id"])
+        for child in (node.get("blocks") or []):
+            walk(child)
+
+    walk(tree)
+    by_id = {v: k for k, v in tags.items()}
+
+    seen: Dict[str, Dict[str, Any]] = {}
+    for user in users:
+        name = user.get("username") or user.get("did")
+        client.virtual_login(args.policy_id, user.get("did"))
+        for block_id in grids:
+            tag = by_id.get(block_id, block_id)
+            row = seen.setdefault(tag, {})
+            try:
+                state = (client.block_state(args.policy_id, block_id) or {})
+                data = state.get("data")
+                row[name] = len(data) if isinstance(data, list) else ("n/a" if data is None else 1)
+            except GuardianError as exc:
+                # 403/503 here is the policy saying this role has no business seeing
+                # the block at all. That is a designed boundary, not a finding.
+                row[name] = "hidden" if exc.status in (403, 503) else f"error {exc.status}"
+
+    if active_before:
+        for user in users:
+            if user.get("username") == active_before:
+                client.virtual_login(args.policy_id, user.get("did"))
+                break
+
+    names = [u.get("username") or u.get("did") for u in users]
+    asymmetric = []
+    for tag, counts in sorted(seen.items()):
+        numeric = {n: c for n, c in counts.items() if isinstance(c, int)}
+        if len(numeric) > 1 and any(c > 0 for c in numeric.values()) and any(c == 0 for c in numeric.values()):
+            asymmetric.append({
+                "grid": tag,
+                "counts": counts,
+                "sees": sorted(n for n, c in numeric.items() if c > 0),
+                "blind": sorted(n for n, c in numeric.items() if c == 0),
+            })
+
+    return Result(
+        {
+            "policyId": args.policy_id,
+            "roles": names,
+            "grids": len(grids),
+            "asymmetric": asymmetric,
+            "all": [{"grid": t, **c} for t, c in sorted(seen.items())] if args.all else None,
+        },
+        code=1 if asymmetric else 0,
+    )
+
+
 def cmd_payload_keys(args) -> Result:
     """Report keyed sibling arrays whose rows do not line up.
 
@@ -1748,6 +1865,11 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: (policy_arg(p), p.add_argument("--date"), p.add_argument("--yes", action="store_true")),
            cmd_policy_discontinue)
     policy("restart", "reset dry run state", policy_arg, cmd_policy_restart)
+    policy("visibility", "read every documents grid as every role and compare",
+           lambda p: (policy_arg(p),
+                      p.add_argument("--all", action="store_true",
+                                     help="also print every grid, not just the asymmetric ones")),
+           cmd_policy_visibility)
     policy("artifacts", "documents produced during dry run", policy_arg, cmd_policy_artifacts)
     policy("transactions", "simulated Hedera transactions from the dry run", policy_arg, cmd_policy_transactions)
     policy("documents", "documents the policy holds",

@@ -621,7 +621,13 @@ class Transport:
             # resolving a block for the caller -- typically right after a
             # virtual user is created or changes role. That is not a gateway
             # fault, and the gateway hint sends the reader to look at the
-            # wrong thing. The write did not happen, so it is safe to retry.
+            # wrong thing.
+            #
+            # It does NOT mean the request was dropped. Observed on a fresh
+            # virtual user: `gdn user role` got this 503 from the POST and the
+            # role had in fact been assigned. Saying "nothing was written" sent
+            # the caller to repeat a write that had already happened, and the
+            # repeat then failed for a different reason.
             if "Block Unavailable" in (detail or ""):
                 return GuardianError(
                     f"the block is not resolved yet for this user ({path})",
@@ -629,7 +635,9 @@ class Transport:
                     parsed,
                     hint="Guardian is still building this user's view of the policy, "
                     "which happens for a few seconds after a virtual user is created "
-                    "or takes a role. Nothing was written; run the same command again",
+                    "or takes a role. A read is safe to repeat; before repeating a "
+                    "write, check whether it took — Guardian can process the request "
+                    "and still answer 503",
                 )
             return GuardianError(
                 f"HTTP {status} on {path}" + (f": {detail}" if detail else ""),
