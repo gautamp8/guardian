@@ -1505,6 +1505,87 @@ def _key_shape(payload: Any) -> Dict[Tuple[str, str], str]:
     return shape
 
 
+def cmd_policy_lifecycle(args) -> Result:
+    """Derive the run a policy expects, in order, from its own blocks.
+
+    An end-to-end run is not "submit the forms". It is a sequence of forms, hand-offs
+    and decisions across several roles, and the steps easiest to miss are the
+    hand-offs -- because missing one is silent. A grid scoped with
+    `onlyAssignDocuments` shows nothing until something writes `assignedTo`; skip the
+    assign and the next role's screen is empty forever, with every call returning 200.
+
+    So read the checklist off the policy rather than off memory. Nothing here is
+    specific to a carbon workflow: roles come from `policyRoles`, steps from block
+    types, and a button reports the label its own user sees.
+    """
+    client = connect(args)
+    config = client.policy(args.policy_id) or {}
+    roles = list(config.get("policyRoles") or [])
+
+    KINDS = {
+        "requestVcDocumentBlock": "form",
+        "buttonBlockAddon": "button",
+        "interfaceActionBlock": "action",
+        "mintDocumentBlock": "mint",
+        "tokenActionBlock": "token",
+        "reportBlock": "trust chain",
+        "interfaceDocumentsSourceBlock": "grid",
+    }
+
+    # Deliberately no schema-name lookup: on a large policy that is a paged fetch of
+    # hundreds of schemas for cosmetic labels. The tag and IRI identify the step.
+
+    steps: List[Dict[str, Any]] = []
+
+    def walk(node, owner):
+        if not isinstance(node, dict):
+            return
+        perms = [p for p in (node.get("permissions") or []) if p in roles or p == "OWNER"]
+        here = perms[0] if perms else owner
+        kind = KINDS.get(node.get("blockType"))
+        tag = node.get("tag")
+        if kind and tag:
+            if kind == "action" and node.get("field") == "assignedTo":
+                kind = "ASSIGN"
+            if kind != "grid":
+                # A button is a decision point; report the label its user actually
+                # sees rather than guessing "approve"/"reject" from the tag. Tag
+                # naming is a convention, and not every policy speaks English.
+                step = {"role": here or "?", "step": kind, "tag": tag}
+                # Only a button's `name` is a user-facing label; on an action block
+                # the same key holds a JSON path into the document.
+                if kind == "button" and node.get("name"):
+                    step["label"] = node["name"]
+                if node.get("schema"):
+                    step["schema"] = node["schema"]
+                steps.append(step)
+        for value in node.values():
+            if isinstance(value, list):
+                for child in value:
+                    walk(child, here)
+            elif isinstance(value, dict):
+                walk(value, here)
+
+    walk(config.get("config") or config, None)
+
+    order = {"OWNER": 0}
+    for i, r in enumerate(roles, 1):
+        order[r] = i
+    steps.sort(key=lambda s: (order.get(s["role"], 99), s["step"] != "form"))
+
+    assigns = [s for s in steps if s["step"] == "ASSIGN"]
+    return Result({
+        "policyId": args.policy_id,
+        "roles": roles,
+        "steps": steps,
+        "assignments_required": len(assigns),
+        "note": "Every ASSIGN is a required step. Missing one leaves the next role's "
+                "grid empty with no error anywhere; on VM0048 assigning after the "
+                "registry has approved the document does not take effect either. "
+                "Do each assign as soon as the document is created.",
+    })
+
+
 def cmd_policy_visibility(args) -> Result:
     """Read every documents grid as every virtual user, and compare.
 
@@ -1531,31 +1612,56 @@ def cmd_policy_visibility(args) -> Result:
         )
     active_before = next((u.get("username") for u in users if u.get("active")), None)
 
-    tags = client.tag_block_map(args.policy_id) or {}
-    grids = []
-    tree = client.block_tree(args.policy_id)
-    wanted = {"interfaceDocumentsSourceBlock"}
+    # The per-user block tree only carries what that user can currently reach, so a
+    # role with no visibility would contribute no grids and the comparison would
+    # find nothing. Take the grid list from the policy config, which is the same for
+    # everyone, and read each by tag.
+    #
+    # The axis matters. Comparing one grid across roles finds nothing: a role-scoped
+    # policy gives each grid to exactly one role, so every other role reads "hidden"
+    # and there is nothing to compare. The documents are what several roles share.
+    # So group the grids by the SCHEMA their sources filter on -- the proponent's,
+    # the VVB's and the registry's validation-report grids are three views of one
+    # document family -- and compare row counts within that family.
+    config = client.policy(args.policy_id) or {}
+    grid_schemas: Dict[str, Set[str]] = {}
+    grid_roles: Dict[str, List[str]] = {}
+
+    def sources(node) -> Set[str]:
+        found: Set[str] = set()
+        stack = [node]
+        while stack:
+            cur = stack.pop()
+            if isinstance(cur, dict):
+                if cur.get("blockType") == "documentsSourceAddon" and cur.get("schema"):
+                    found.add(str(cur["schema"]))
+                stack.extend(v for v in cur.values() if isinstance(v, (dict, list)))
+            elif isinstance(cur, list):
+                stack.extend(v for v in cur if isinstance(v, (dict, list)))
+        return found
 
     def walk(node):
-        if not isinstance(node, dict):
-            return
-        if node.get("blockType") in wanted and node.get("id"):
-            grids.append(node["id"])
-        for child in (node.get("blocks") or []):
-            walk(child)
+        if isinstance(node, dict):
+            if node.get("blockType") == "interfaceDocumentsSourceBlock" and node.get("tag"):
+                grid_schemas[node["tag"]] = sources(node)
+                grid_roles[node["tag"]] = list(node.get("permissions") or [])
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
 
-    walk(tree)
-    by_id = {v: k for k, v in tags.items()}
+    walk(config)
+    grids = sorted(grid_schemas)
 
     seen: Dict[str, Dict[str, Any]] = {}
     for user in users:
         name = user.get("username") or user.get("did")
         client.virtual_login(args.policy_id, user.get("did"))
-        for block_id in grids:
-            tag = by_id.get(block_id, block_id)
+        for tag in grids:
             row = seen.setdefault(tag, {})
             try:
-                state = (client.block_state(args.policy_id, block_id) or {})
+                state = (client.block_state_by_tag(args.policy_id, tag, retry=False) or {})
                 data = state.get("data")
                 row[name] = len(data) if isinstance(data, list) else ("n/a" if data is None else 1)
             except GuardianError as exc:
@@ -1570,15 +1676,30 @@ def cmd_policy_visibility(args) -> Result:
                 break
 
     names = [u.get("username") or u.get("did") for u in users]
+
+    # Best row count any role gets for a grid; "hidden" everywhere means the grid
+    # belongs to nobody who exists yet, which is not a finding.
+    def best(tag):
+        vals = [v for v in seen.get(tag, {}).values() if isinstance(v, int)]
+        return max(vals) if vals else None
+
+    by_schema: Dict[str, List[str]] = {}
+    for tag, schemas in grid_schemas.items():
+        for schema in schemas:
+            by_schema.setdefault(schema, []).append(tag)
+
     asymmetric = []
-    for tag, counts in sorted(seen.items()):
-        numeric = {n: c for n, c in counts.items() if isinstance(c, int)}
-        if len(numeric) > 1 and any(c > 0 for c in numeric.values()) and any(c == 0 for c in numeric.values()):
+    for schema, tags in sorted(by_schema.items()):
+        counts = {t: best(t) for t in tags}
+        live = {t: c for t, c in counts.items() if c is not None}
+        if len(live) < 2:
+            continue
+        if any(c > 0 for c in live.values()) and any(c == 0 for c in live.values()):
             asymmetric.append({
-                "grid": tag,
-                "counts": counts,
-                "sees": sorted(n for n, c in numeric.items() if c > 0),
-                "blind": sorted(n for n, c in numeric.items() if c == 0),
+                "schema": schema,
+                "sees": {t: live[t] for t in sorted(live) if live[t] > 0},
+                "blind": {t: 0 for t in sorted(live) if live[t] == 0},
+                "roles": {t: grid_roles.get(t) for t in sorted(live)},
             })
 
     return Result(
@@ -1586,6 +1707,7 @@ def cmd_policy_visibility(args) -> Result:
             "policyId": args.policy_id,
             "roles": names,
             "grids": len(grids),
+            "document_families": len(by_schema),
             "asymmetric": asymmetric,
             "all": [{"grid": t, **c} for t, c in sorted(seen.items())] if args.all else None,
         },
@@ -1865,6 +1987,8 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: (policy_arg(p), p.add_argument("--date"), p.add_argument("--yes", action="store_true")),
            cmd_policy_discontinue)
     policy("restart", "reset dry run state", policy_arg, cmd_policy_restart)
+    policy("lifecycle", "the run this policy expects, in order, derived from its blocks",
+           policy_arg, cmd_policy_lifecycle)
     policy("visibility", "read every documents grid as every role and compare",
            lambda p: (policy_arg(p),
                       p.add_argument("--all", action="store_true",

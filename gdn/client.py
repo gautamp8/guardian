@@ -468,8 +468,10 @@ class Guardian(Transport):
     def block_state(self, policy_id: str, block_id: str) -> Any:
         return self.request("GET", f"/policies/{check_id(policy_id)}/blocks/{quote(block_id)}")
 
-    def block_state_by_tag(self, policy_id: str, tag: str) -> Any:
-        return self.request("GET", f"/policies/{check_id(policy_id)}/tag/{quote(tag)}/blocks")
+    def block_state_by_tag(self, policy_id: str, tag: str, retry: bool = True) -> Any:
+        return self.request(
+            "GET", f"/policies/{check_id(policy_id)}/tag/{quote(tag)}/blocks", retry=retry
+        )
 
     def send_to_tag(self, policy_id: str, tag: str, document: Any) -> Any:
         return self.request(

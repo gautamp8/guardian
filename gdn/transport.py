@@ -215,6 +215,7 @@ class Transport:
         params: Optional[Dict[str, Any]] = None,
         timeout: Optional[int] = None,
         accept: str = "application/json, */*",
+        retry: bool = True,
     ) -> Tuple[int, Any, bytes]:
         """Send one request and return (status, headers, body bytes).
 
@@ -237,7 +238,9 @@ class Transport:
             headers["Authorization"] = f"Bearer {self.token}"
 
         deadline = timeout or self.timeout
-        attempts = 1 + (len(RETRY_BACKOFF) if method.upper() in RETRY_METHODS else 0)
+        # A probe that expects some 503s -- reading every block as every role, where
+        # "not visible to you" IS a 503 -- must not pay the backoff for each one.
+        attempts = 1 + (len(RETRY_BACKOFF) if retry and method.upper() in RETRY_METHODS else 0)
         last: Optional[GuardianError] = None
 
         for attempt in range(attempts):
@@ -348,6 +351,7 @@ class Transport:
         params: Optional[Dict[str, Any]] = None,
         timeout: Optional[int] = None,
         _retried: bool = False,
+        retry: bool = True,
     ) -> Any:
         """Send one request and return the decoded body.
 
@@ -364,7 +368,7 @@ class Transport:
             ctype = content_type
 
         status, headers, payload = self.open_raw(
-            method, path, data, ctype, auth, params, timeout
+            method, path, data, ctype, auth, params, timeout, retry=retry
         )
         parsed = decode(payload, headers)
 
