@@ -30,7 +30,7 @@ import os
 import re
 import sys
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .client import Guardian
 from .config import (
@@ -1388,6 +1388,147 @@ def cmd_trustchain_show(args) -> Result:
 # --------------------------------------------------------------------------
 
 
+# --------------------------------------------------------------------------
+# payload
+# --------------------------------------------------------------------------
+
+
+def _keyed_arrays(node: Any) -> Dict[str, Dict[str, List[Any]]]:
+    """Child arrays-of-objects of `node`, and the fields that identify a row in each.
+
+    A field identifies a row when it is present in every element, scalar, and
+    distinct across them.
+    """
+    out: Dict[str, Dict[str, List[Any]]] = {}
+    arrays = {
+        k: v for k, v in node.items()
+        if isinstance(v, list) and v and all(isinstance(e, dict) for e in v)
+    }
+    for name, rows in arrays.items():
+        common = set(rows[0])
+        for row in rows[1:]:
+            common &= set(row)
+        for field in common:
+            values = [row[field] for row in rows]
+            if any(v is None or isinstance(v, (dict, list, bool)) for v in values):
+                continue
+            if len(set(values)) != len(values):
+                continue
+            out.setdefault(field, {})[name] = values
+    return out
+
+
+def _key_parity(payload: Any) -> List[Dict[str, Any]]:
+    """Sibling arrays that share a row key but disagree on which rows exist.
+
+    A registry that models one real table as several parallel arrays — one per
+    file slot, one per parameter — joins them back together on a shared scalar
+    key. Nothing in JSON Schema expresses that join, so an array short of a key
+    value is well-formed, validates, and is only wrong once the far side merges:
+    the missing row resolves to NaN and zeroes whatever it feeds.
+
+    VM0048 is the worked case. Two of four GIS slots carried baseline validity
+    period 1 only while the other two carried 1 and 2. Verra's calculate-err
+    answered 200 with `isSuccess: true` and an EMPTY exception list, every
+    intermediate computed, and only the aggregates came back 0. Supplying the two
+    missing rows took Total VCUs from 0 to 34,480.
+    """
+    findings: List[Dict[str, Any]] = []
+
+    def walk(node: Any, path: str) -> None:
+        if isinstance(node, dict):
+            for key, holders in _keyed_arrays(node).items():
+                if len(holders) < 2:
+                    continue
+                sets = {n: set(v) for n, v in holders.items()}
+                union = set().union(*sets.values())
+                short = {n: sorted(union - s, key=_sortable) for n, s in sets.items() if s != union}
+                if not short:
+                    continue
+                findings.append({
+                    "path": path or ".",
+                    "key": key,
+                    "arrays": {n: sorted(s, key=_sortable) for n, s in sets.items()},
+                    "short": short,
+                    "agree": sorted(n for n, s in sets.items() if s == union),
+                })
+            for k, v in node.items():
+                walk(v, (path + "." if path else "") + k)
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, "%s[%d]" % (path, i))
+
+    walk(payload, "")
+    return findings
+
+
+def _sortable(value: Any) -> Tuple[str, str]:
+    return (type(value).__name__, str(value))
+
+
+def _key_shape(payload: Any) -> Dict[Tuple[str, str], str]:
+    shape: Dict[Tuple[str, str], str] = {}
+    for finding in _key_parity(payload):
+        for name in finding["agree"]:
+            shape[(name, finding["key"])] = "full"
+        for name in finding["short"]:
+            shape[(name, finding["key"])] = "short"
+    return shape
+
+
+def cmd_payload_keys(args) -> Result:
+    """Report keyed sibling arrays whose rows do not line up.
+
+    Field-level parity says every field exists. It does not say the rows line up,
+    and a ragged join is the failure a registry reports as success. Reference-free
+    the check is noisy, because a model legitimately has arrays that do not span
+    every key — pass `--reference` (a payload known to calculate) and only the
+    genuine regressions survive.
+    """
+    payload = _read_json(args.payload)
+    findings = _key_parity(payload)
+
+    if not args.reference:
+        return Result({
+            "payload": args.payload,
+            "mode": "standalone",
+            "note": "pass --reference <payload known to calculate> to cut this to regressions",
+            "ragged": findings,
+        }, code=0)
+
+    reference = _read_json(args.reference)
+    ours, theirs = _key_shape(payload), _key_shape(reference)
+    detail = {(f["key"], n): f for f in findings for n in f["short"]}
+    regressions = []
+    for (name, key), state in sorted(ours.items()):
+        if state != "short" or theirs.get((name, key)) != "full":
+            continue
+        found = detail.get((key, name), {})
+        regressions.append({
+            "array": name,
+            "key": key,
+            "path": found.get("path", ""),
+            "has": found.get("arrays", {}).get(name, []),
+            "missing": found.get("short", {}).get(name, []),
+        })
+    return Result({
+        "payload": args.payload,
+        "reference": args.reference,
+        "mode": "reference-diff",
+        "regressions": regressions,
+    }, code=1 if regressions else 0)
+
+
+def _read_json(path: str) -> Any:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        raise UsageError(f"no such file: {path}")
+    except json.JSONDecodeError as exc:
+        raise UsageError(f"{path} is not valid JSON: {exc}")
+
+
 def cmd_raw(args) -> Result:
     body = None
     if args.data:
@@ -1742,6 +1883,15 @@ def build_parser() -> argparse.ArgumentParser:
                       p.add_argument("--wait", type=int, nargs="?", const=300,
                                      help="block until it finishes, up to N seconds")),
            cmd_task_show)
+
+    # ---- payload preflight (local; no instance needed)
+    payload = group("payload", "check a registry payload before it is submitted")
+    payload("keys", "report keyed sibling arrays whose rows do not line up",
+            lambda p: (p.add_argument("payload", help="a produced registry payload, as JSON"),
+                       p.add_argument("--reference",
+                                      help="a payload known to calculate; only regressions "
+                                           "against its row coverage are reported")),
+            cmd_payload_keys)
 
     single("raw", "call any endpoint directly",
            lambda p: (p.add_argument("method"), p.add_argument("path", help="path under /api/v1, e.g. /policies"),
