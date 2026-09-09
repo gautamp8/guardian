@@ -1365,7 +1365,7 @@ def cmd_token_list(args) -> Result:
 
 
 def cmd_token_show(args) -> Result:
-    return Result(require(connect(args).token(args.token_id), f"token {args.token_id}"))
+    return Result(require(connect(args).token_info(args.token_id), f"token {args.token_id}"))
 
 
 def cmd_task_show(args) -> Result:

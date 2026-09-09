@@ -768,7 +768,10 @@ class Guardian(Transport):
     def tokens(self, limit: Optional[int] = None) -> List[Any]:
         return self.paged("/tokens", limit=limit)
 
-    def token(self, token_id: str) -> Any:
+    # Not `token()`: `self.token` is the access token, set on every authenticated
+    # client, and an instance attribute shadows a same-named method -- so calling
+    # it raised "'str' object is not callable" instead of fetching anything.
+    def token_info(self, token_id: str) -> Any:
         return self.request("GET", f"/tokens/{quote(token_id)}")
 
     def token_create(self, spec: Dict[str, Any], wait: bool = True) -> Any:
