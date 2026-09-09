@@ -1600,6 +1600,11 @@ def cmd_policy_visibility(args) -> Result:
 
     Run it after a lifecycle has produced documents. Run it before, and every grid is
     legitimately empty, which proves nothing.
+
+    Best run before the mint, or expect it to be slow: the block API returns each
+    grid's full document payload and there is no count-only form, so a verifiable
+    presentation carrying tens of thousands of NFT serials is transferred once per
+    role just to measure its length.
     """
     client = _running(connect(args), args.policy_id, "reading grids as each role")
 
