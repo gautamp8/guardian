@@ -261,10 +261,10 @@ class Transport:
                     exit_code=EXIT_UNAVAILABLE,
                 ) from exc
             except (socket.timeout, TimeoutError) as exc:
-                last = self._timeout_error(path, deadline)
+                last = self._timeout_error(path, deadline, method)
                 raise last from exc
             except urllib.error.URLError as exc:
-                last = self._url_error(exc, path, deadline)
+                last = self._url_error(exc, path, deadline, method)
                 if attempt + 1 < attempts and last.status == 0:
                     time.sleep(RETRY_BACKOFF[attempt])
                     continue
@@ -301,20 +301,35 @@ class Transport:
             return fallback
         return min(value, 30.0) if value > 0 else fallback
 
-    def _timeout_error(self, path: str, deadline: int) -> GuardianError:
+    def _timeout_error(self, path: str, deadline: int, method: str = "GET") -> GuardianError:
+        hint = (
+            "Guardian returns nothing at all for an identifier it does not hold, so "
+            "a deleted or mistyped id looks exactly like this. Check the id first; "
+            "if the operation is genuinely slow, raise --timeout"
+        )
+        if method.upper() not in RETRY_METHODS:
+            # A timeout on a write says nothing about whether the write happened.
+            # Observed: a 425 kB form submission timed out at 600s and Guardian had
+            # in fact stored the document. Repeating it on the strength of this
+            # message would have created a duplicate.
+            hint = (
+                "this was a write, and a timeout does not mean it failed -- Guardian "
+                "may have completed it after gdn stopped waiting. Check whether it "
+                "landed before repeating it, or you may create a duplicate. If the "
+                "operation is simply slow, raise --timeout"
+            )
         return GuardianError(
             f"no response from {path} within {deadline}s",
             0,
-            hint="Guardian returns nothing at all for an identifier it does not "
-            "hold, so a deleted or mistyped id looks exactly like this. Check the "
-            "id first; if the operation is genuinely slow, raise --timeout",
+            hint=hint,
             exit_code=EXIT_UNAVAILABLE,
         )
 
-    def _url_error(self, exc: urllib.error.URLError, path: str, deadline: int) -> GuardianError:
+    def _url_error(self, exc: urllib.error.URLError, path: str, deadline: int,
+                   method: str = "GET") -> GuardianError:
         reason = getattr(exc, "reason", exc)
         if isinstance(reason, (socket.timeout, TimeoutError)):
-            return self._timeout_error(path, deadline)
+            return self._timeout_error(path, deadline, method)
         if isinstance(reason, ssl.SSLCertVerificationError):
             return GuardianError(
                 f"the certificate for {self.url} was not accepted: {reason}",
