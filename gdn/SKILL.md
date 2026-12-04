@@ -96,6 +96,8 @@ gdn schema list --policy <policyId>   # that policy's schemas
 gdn schema preview design.xlsx        # validate a workbook, no topic needed
 gdn schema import design.xlsx --policy <policyId>
 gdn schema sample <schemaId>          # an example document with the right keys
+gdn schema sample <name> --bundle <file.policy> --fill-blanks fx.json --subtree <key> --out fx.json
+                                      # fill a test document's blank text fields (offline), so every mapping is exercised
 gdn schema template --out blank.xlsx  # the instance's own import template
 ```
 

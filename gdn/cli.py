@@ -391,12 +391,50 @@ def cmd_schema_tree(args) -> Result:
 
 
 def cmd_schema_sample(args) -> Result:
+    if getattr(args, "fill_blanks", None):
+        return _schema_fill_blanks(args)
     sample = require(
         connect(args).schema_sample(args.schema_id),
         f"the sample document for {args.schema_id}",
         "the schema may have no fields, or may not be readable by this account",
     )
     return Result(sample)
+
+
+def _schema_fill_blanks(args) -> Result:
+    """Fill a test document's blank text fields from its schema (gdn.samples)."""
+    from . import samples
+
+    if args.bundle:
+        from . import fingerprint as fp
+
+        _, records = fp.load(args.bundle)
+        hits = [r for r in records if args.schema_id in (r.get("iri"), r.get("name"), r.get("uuid"))]
+        if len(hits) != 1:
+            raise UsageError(
+                f"{len(hits)} schemas in {args.bundle} match {args.schema_id!r}",
+                "name the schema by its IRI, or by a name only one schema carries",
+            )
+        record = hits[0]
+    else:
+        record = require(connect(args).schema(args.schema_id), f"schema {args.schema_id}")
+    doc = record.get("document")
+    schema = json.loads(doc) if isinstance(doc, str) else (doc or {})
+    try:
+        with open(args.fill_blanks, encoding="utf-8") as fh:
+            fixture = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"cannot read {args.fill_blanks}: {exc}", "pass a JSON document or fixture")
+    try:
+        filled_doc, filled = samples.fill_blanks(schema, fixture, subtree=args.subtree)
+    except KeyError:
+        raise UsageError(f"{args.subtree!r} is not a field of this schema and the document",
+                         "pass the key of a sub-document the schema and the document both have")
+    if not args.out:
+        return Result(filled_doc)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        json.dump(filled_doc, fh, indent=1, ensure_ascii=False)
+    return Result({"file": args.out, "filled": len(filled), "paths": filled[:100]})
 
 
 def cmd_schema_preview(args) -> Result:
@@ -1982,8 +2020,15 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: (topic_args(p), limit_arg(p)), cmd_schema_list)
     schema("show", "show one schema", lambda p: p.add_argument("schema_id"), cmd_schema_show)
     schema("tree", "show a schema and its sub-schemas", lambda p: p.add_argument("schema_id"), cmd_schema_tree)
-    schema("sample", "generate an example document for a schema",
-           lambda p: p.add_argument("schema_id"), cmd_schema_sample)
+    schema("sample", "generate an example document for a schema, or fill a test document's blank text fields",
+           lambda p: (p.add_argument("schema_id", help="schema IRI (or, with --bundle, its name)"),
+                      p.add_argument("--fill-blanks", metavar="FILE",
+                                     help="a document or fixture whose blank plain-text fields to fill; "
+                                          "identifiers, enums, files and inactive branches are left alone"),
+                      p.add_argument("--subtree", help="only fill under this top-level key"),
+                      p.add_argument("--bundle", help="read the schema from a .policy file or unzipped bundle, offline"),
+                      p.add_argument("--out", help="write the filled document here and report what changed")),
+           cmd_schema_sample)
     schema("preview", "validate a workbook without importing", lambda p: p.add_argument("file"), cmd_schema_preview)
     schema("import", "import a workbook into a policy topic",
            lambda p: (p.add_argument("file"), topic_args(p),
