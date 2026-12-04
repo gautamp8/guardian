@@ -7,10 +7,12 @@ on:
   push:
     paths:
       - 'gdn/**'
+      - 'docs/gdn/command-reference.md'
       - '.github/workflows/gdn.yml'
   pull_request:
     paths:
       - 'gdn/**'
+      - 'docs/gdn/command-reference.md'
       - '.github/workflows/gdn.yml'
   workflow_dispatch:
 
