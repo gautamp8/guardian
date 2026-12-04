@@ -11,6 +11,7 @@ driven through `main()` exactly as a shell would. HTTP goes to a fake opener.
   profiles       named profiles, `gdn use`, `gdn logout`
   payload keys   the local preflight reports ragged rows, and regressions only with --reference
   schema preview a workbook with errors exits 1, one with only warnings exits 0
+  ping           a token every route refuses is reported as not authenticated
 
 Run: python3 gdn/tests/test_cli.py, or pytest gdn/tests
 """
@@ -288,6 +289,21 @@ def test_schema_preview_fails_on_errors_but_not_on_warnings():
             assert code == 1, (code, err)
             assert json.loads(out)["errors"] == [warning, error], "the whole preview is still printed"
             assert "1 error(s)" in err and "sheet 'Project', row 5" in err, err
+
+
+def test_ping_reports_an_expired_token_as_not_authenticated():
+    """A token that every route refuses is not a session, even though one was sent."""
+    session = {"GUARDIAN_URL": URL, "GUARDIAN_USERNAME": "sr", "GUARDIAN_TOKEN": "expired"}
+    refused = (401, {"statusCode": 401, "message": "Unauthorized"}, {})
+    with isolated(session), fake_http([refused] * 7):
+        code, out, err = run_main(["ping"])
+        report = json.loads(out)
+        assert code == 0 and report["authenticated"] is False, (code, report, err)
+        assert report["available"] == 6 and report["version"] == "unknown", report
+    with isolated(session), fake_http([(200, {"version": "3.8.0"}, {})] + [(200, [], {"X-Total-Count": "0"})] * 6):
+        code, out, err = run_main(["ping"])
+        report = json.loads(out)
+        assert code == 0 and report["authenticated"] is True and report["version"] == "3.8.0", (code, report, err)
 
 
 def test_table_output_for_a_flat_map_is_two_columns():

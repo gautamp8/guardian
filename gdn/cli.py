@@ -329,10 +329,13 @@ def cmd_ping(args) -> Result:
         )
 
     available = sum(1 for r in results if r["available"])
+    # A stored token is sent when there is one, but it may have expired. The
+    # session only counts once Guardian has accepted it on at least one route.
+    accepted = any(r["status"] in (200, 201, 202, 403) for r in results)
     payload = {
         "url": client.url,
         "version": version,
-        "authenticated": bool(client.token),
+        "authenticated": bool(client.token) and accepted,
         "available": available,
         "probed": len(results),
         "endpoints": results,
