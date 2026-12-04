@@ -203,6 +203,8 @@ def read_checks(policy_id: str, schema_id: str, dry_run_id: str, draft_id: str) 
             Check("policy show", ["policy", "show", policy_id], 0, has("id", "name", "status")),
             Check("schema list --policy", ["schema", "list", "--policy", policy_id], 0),
             Check("policy tokens", ["policy", "tokens", policy_id], 0),
+            Check("policy fingerprint <missing bundle>",
+                  ["policy", "fingerprint", policy_id, "--bundle", "/nonexistent/gdn-selftest.policy"], 2),
         ]
     if draft_id:
         # These routes are served by the running policy instance. Against a
@@ -321,6 +323,10 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
 
         runner.run(Check("policy show (created)", ["policy", "show", policy_id], 0, equals("status", "DRAFT")))
         runner.run(Check("policy export", ["policy", "export", policy_id, "--out", f"/tmp/{name}.policy"], 0, has("bytes")))
+        # a policy compared with its own export must match, block for block
+        runner.run(Check("policy fingerprint (own export)",
+                         ["policy", "fingerprint", policy_id, "--bundle", f"/tmp/{name}.policy"], 0,
+                         equals("match", True)))
 
         # An empty policy cannot enter dry run, and cannot be published. Both
         # routes answer 200 while refusing, so both commands must exit non-zero

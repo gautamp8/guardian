@@ -790,6 +790,46 @@ def cmd_policy_export(args) -> Result:
     return Result({"policyId": args.policy_id, "file": out, "bytes": len(blob)})
 
 
+def cmd_policy_fingerprint(args) -> Result:
+    """Is the live policy the bundle I think it is? Content comparison, IRIs normalised.
+
+    Exit 0 when every block and schema matches, 1 when they differ, 2 when the
+    bundle cannot be read. Guardian re-issues every schema IRI and block id on
+    import, so a byte comparison of an export always differs; this compares
+    blocks by tag and schemas by name, with IRIs rewritten to schema names.
+    """
+    import zipfile
+    from . import fingerprint as fp
+
+    if not os.path.exists(args.bundle):
+        raise UsageError(f"no such bundle: {args.bundle}",
+                         "pass a .policy file or an unzipped bundle directory")
+    try:
+        local = fp.fingerprint(*fp.load(args.bundle))
+    except (ValueError, OSError, KeyError, zipfile.BadZipFile, json.JSONDecodeError) as exc:
+        raise UsageError(f"{args.bundle} is not a policy bundle ({exc})",
+                         "pass a .policy file, or a directory holding policy.json and schemas/") from exc
+    client = connect(args)
+    blob, _ = client.policy_export(args.policy_id)
+    if not blob:
+        raise GuardianError(f"policy {args.policy_id} exported nothing", 0, None,
+                            "`gdn policy show` it; only the owner can export a policy", EXIT_FAILED)
+    live = fp.fingerprint(*fp.load(blob))
+    result = {"policyId": args.policy_id, "livePolicy": live["name"], "bundle": args.bundle,
+              "bundlePolicy": local["name"], **fp.compare(live, local)}
+    for d in result.get("bundleConditionsDroppedOnImport") or []:
+        print(f"gdn: warning: {d['schema']}: condition on '{d['condition']}' {d['why']} "
+              f"(fields: {d.get('fields') or '-'})", file=sys.stderr)
+    if not result["match"]:
+        b, sc = result["blocks"], result["schemas"]
+        print(f"gdn: policy {args.policy_id} differs from {args.bundle}: "
+              f"{len(b['changed'])} block(s) changed, {len(b['onlyLive']) + len(b['onlyBundle'])} added/removed; "
+              f"{len(sc['changed'])} schema(s) changed, {len(sc['onlyLive']) + len(sc['onlyBundle'])} added/removed",
+              file=sys.stderr)
+        return Result(result, EXIT_FAILED)
+    return Result(result)
+
+
 def cmd_policy_dry_run(args) -> Result:
     """Switch a policy into dry run, and say so only if it went.
 
@@ -1990,6 +2030,10 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: (policy_arg(p), p.add_argument("--out"),
                       p.add_argument("--xlsx", action="store_true", help="export as a workbook instead")),
            cmd_policy_export)
+    policy("fingerprint", "compare a live policy with a local bundle by content; exits 1 when they differ",
+           lambda p: (policy_arg(p), p.add_argument("--bundle", required=True,
+                                                    help="the .policy file (or unzipped directory) it should be")),
+           cmd_policy_fingerprint)
     policy("delete", "delete a draft policy",
            lambda p: (policy_arg(p), p.add_argument("--yes", action="store_true", help="confirm the deletion"),
                       p.add_argument("--no-wait", action="store_true", help="return the task id without waiting")),

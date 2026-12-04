@@ -1,0 +1,285 @@
+{
+ "note": "Trimmed from the 13 Oct 2026 export of a VM0048 test policy on MGS and the 31 Aug bundle it was imported from. 3.1.4 is real on both sides; the parent reproduces, on one small schema, the other import behaviours seen across the 380: $defs rebuilt (orphan dropped, entry re-derived), defs list and required array re-ordered, IRIs and metadata re-issued.",
+ "bundle": {
+  "policy": {
+   "name": "VM0048 (trimmed)",
+   "config": {
+    "blockType": "interfaceContainerBlock",
+    "id": "11111111-aaaa",
+    "children": [
+     {
+      "blockType": "requestVcDocumentBlock",
+      "tag": "monitoring_form",
+      "id": "11111111-aaaa-f",
+      "schema": "#0047bf38-1cc1-40e3-851c-b040180a4d26"
+     },
+     {
+      "blockType": "transformationUIAddon",
+      "tag": "pd_transformation",
+      "id": "11111111-aaaa-t",
+      "expression": "const result = transformDocument(vc);"
+     }
+    ]
+   }
+  },
+  "schemas": [
+   {
+    "tenantId": "000000000000000000000000",
+    "createDate": "2026-08-06T11:05:29.957Z",
+    "updateDate": "2026-08-13T18:45:25.547Z",
+    "uuid": "0047bf38-1cc1-40e3-851c-b040180a4d26",
+    "hash": "",
+    "name": "3.1.4 Dissemination of Monitoring Plan and Results",
+    "description": "3.1.4 Dissemination of Monitoring Plan and Results",
+    "entity": "NONE",
+    "version": "",
+    "sourceVersion": "1.0.277",
+    "creator": "did:hedera:testnet:FGikPC1ksdDz4sHfEX34nn16UxJ4mbE9n6dPdGadgiyQ_0.0.4967862",
+    "owner": "did:hedera:testnet:FGikPC1ksdDz4sHfEX34nn16UxJ4mbE9n6dPdGadgiyQ_0.0.4967862",
+    "topicId": "0.0.9943128",
+    "messageId": null,
+    "documentURL": null,
+    "contextURL": "schema:0047bf38-1cc1-40e3-851c-b040180a4d26",
+    "iri": "#0047bf38-1cc1-40e3-851c-b040180a4d26",
+    "system": false,
+    "active": false,
+    "category": "POLICY",
+    "codeVersion": "1.2.0",
+    "defs": [],
+    "errors": [],
+    "document": {
+     "$id": "#0047bf38-1cc1-40e3-851c-b040180a4d26",
+     "$comment": "{ \"@id\": \"schema:0047bf38-1cc1-40e3-851c-b040180a4d26#0047bf38-1cc1-40e3-851c-b040180a4d26\", \"term\": \"0047bf38-1cc1-40e3-851c-b040180a4d26\" }",
+     "title": "3.1.4 Dissemination of Monitoring Plan and Results",
+     "description": "3.1.4 Dissemination of Monitoring Plan and Results",
+     "type": "object",
+     "properties": {
+      "@context": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       ],
+       "readOnly": true
+      },
+      "type": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       ],
+       "readOnly": true
+      },
+      "id": {
+       "type": "string",
+       "readOnly": true
+      },
+      "describe": {
+       "title": "G5",
+       "description": "Describe how any results of monitoring undertaken in accordance with the monitoring plan have been disseminated and made publicly available on the internet. Describe the means by which summaries (at least) of the results have been communicated to the communities and other stakeholders.",
+       "readOnly": false,
+       "examples": [
+        "example"
+       ],
+       "type": "string",
+       "$comment": "{\"term\":\"describe\",\"@id\":\"https://www.schema.org/text\",\"availableOptions\":[],\"orderPosition\":0}"
+      }
+     },
+     "required": [
+      "@context",
+      "type",
+      "describe"
+     ],
+     "additionalProperties": false,
+     "$defs": {}
+    },
+    "context": {
+     "@context": {
+      "@version": 1.1,
+      "@vocab": "https://w3id.org/traceability/#undefinedTerm",
+      "id": "@id",
+      "type": "@type",
+      "0047bf38-1cc1-40e3-851c-b040180a4d26": {
+       "@id": "schema:0047bf38-1cc1-40e3-851c-b040180a4d26#0047bf38-1cc1-40e3-851c-b040180a4d26",
+       "@context": {
+        "describe": {
+         "@type": "https://www.schema.org/text"
+        }
+       }
+      }
+     }
+    },
+    "id": "000000000000000000000001"
+   },
+   {
+    "name": "Monitoring (trimmed)",
+    "description": "Monitoring (trimmed)",
+    "entity": "NONE",
+    "iri": "#aaaaaaaa-0000-4000-8000-000000000001",
+    "uuid": "aaaaaaaa-0000-4000-8000-000000000001",
+    "defs": [
+     "#0047bf38-1cc1-40e3-851c-b040180a4d26",
+     "#aaaaaaaa-0000-4000-8000-000000000001"
+    ],
+    "document": "{\"$id\": \"#aaaaaaaa-0000-4000-8000-000000000001\", \"title\": \"Monitoring (trimmed)\", \"type\": \"object\", \"properties\": {\"@context\": {\"readOnly\": true}, \"type\": {\"readOnly\": true}, \"plan\": {\"$ref\": \"#0047bf38-1cc1-40e3-851c-b040180a4d26\", \"description\": \"5.3 Monitoring Plan\"}}, \"required\": [\"plan\", \"type\"], \"$defs\": {\"#0047bf38-1cc1-40e3-851c-b040180a4d26\": {\"$id\": \"#0047bf38-1cc1-40e3-851c-b040180a4d26\", \"$comment\": \"{ \\\"@id\\\": \\\"schema:0047bf38-1cc1-40e3-851c-b040180a4d26#0047bf38-1cc1-40e3-851c-b040180a4d26\\\", \\\"term\\\": \\\"0047bf38-1cc1-40e3-851c-b040180a4d26\\\" }\", \"title\": \"3.1.4 Dissemination of Monitoring Plan and Results\", \"description\": \"3.1.4 Dissemination of Monitoring Plan and Results\", \"type\": \"object\", \"properties\": {\"@context\": {\"oneOf\": [{\"type\": \"string\"}, {\"type\": \"array\", \"items\": {\"type\": \"string\"}}], \"readOnly\": true}, \"type\": {\"oneOf\": [{\"type\": \"string\"}, {\"type\": \"array\", \"items\": {\"type\": \"string\"}}], \"readOnly\": true}, \"id\": {\"type\": \"string\", \"readOnly\": true}, \"describe\": {\"title\": \"G5\", \"description\": \"Describe how any results of monitoring undertaken in accordance with the monitoring plan have been disseminated and made publicly available on the internet. Describe the means by which summaries (at least) of the results have been communicated to the communities and other stakeholders.\", \"readOnly\": false, \"examples\": [\"example\"], \"type\": \"string\", \"$comment\": \"{\\\"term\\\":\\\"describe\\\",\\\"@id\\\":\\\"https://www.schema.org/text\\\",\\\"availableOptions\\\":[],\\\"orderPosition\\\":0}\"}}, \"required\": [\"@context\", \"type\", \"describe\"], \"additionalProperties\": false, \"$defs\": {}}, \"#aaaaaaaa-0000-4000-8000-0000000000ff\": {\"$id\": \"#aaaaaaaa-0000-4000-8000-0000000000ff\", \"description\": \"2.3.14 Grievances (orphaned in the bundle)\"}}}",
+    "topicId": "0.0.9943128",
+    "sourceVersion": "1.0.277",
+    "createDate": "2026-08-06T11:05:29.957Z"
+   }
+  ]
+ },
+ "live": {
+  "policy": {
+   "name": "VM0048 (trimmed)",
+   "config": {
+    "blockType": "interfaceContainerBlock",
+    "id": "22222222-bbbb",
+    "children": [
+     {
+      "blockType": "requestVcDocumentBlock",
+      "tag": "monitoring_form",
+      "id": "22222222-bbbb-f",
+      "schema": "#580d63f3-053d-4119-a180-1fe85f64f244"
+     },
+     {
+      "blockType": "transformationUIAddon",
+      "tag": "pd_transformation",
+      "id": "22222222-bbbb-t",
+      "expression": "const result = transformDocument(vc);"
+     }
+    ]
+   }
+  },
+  "schemas": [
+   {
+    "tenantId": "000000000000000000000000",
+    "createDate": "2026-09-02T10:34:16.263Z",
+    "updateDate": "2026-09-02T12:09:06.665Z",
+    "uuid": "580d63f3-053d-4119-a180-1fe85f64f244",
+    "hash": "",
+    "name": "3.1.4 Dissemination of Monitoring Plan and Results",
+    "description": "3.1.4 Dissemination of Monitoring Plan and Results",
+    "entity": "NONE",
+    "version": "",
+    "sourceVersion": "",
+    "creator": "did:hedera:testnet:FGikPC1ksdDz4sHfEX34nn16UxJ4mbE9n6dPdGadgiyQ_0.0.4967862",
+    "owner": "did:hedera:testnet:FGikPC1ksdDz4sHfEX34nn16UxJ4mbE9n6dPdGadgiyQ_0.0.4967862",
+    "topicId": "0.0.10332824",
+    "messageId": null,
+    "documentURL": null,
+    "contextURL": "schema:580d63f3-053d-4119-a180-1fe85f64f244",
+    "iri": "#580d63f3-053d-4119-a180-1fe85f64f244",
+    "system": false,
+    "active": false,
+    "category": "POLICY",
+    "codeVersion": "1.2.0",
+    "iwaVersion": "1.0.0",
+    "defs": [],
+    "errors": [],
+    "document": {
+     "$id": "#580d63f3-053d-4119-a180-1fe85f64f244",
+     "$comment": "{ \"@id\": \"schema:580d63f3-053d-4119-a180-1fe85f64f244#580d63f3-053d-4119-a180-1fe85f64f244\", \"term\": \"580d63f3-053d-4119-a180-1fe85f64f244\" }",
+     "title": "3.1.4 Dissemination of Monitoring Plan and Results",
+     "description": "3.1.4 Dissemination of Monitoring Plan and Results",
+     "type": "object",
+     "properties": {
+      "@context": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       ],
+       "readOnly": true
+      },
+      "type": {
+       "oneOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "array",
+         "items": {
+          "type": "string"
+         }
+        }
+       ],
+       "readOnly": true
+      },
+      "id": {
+       "type": "string",
+       "readOnly": true
+      },
+      "describe": {
+       "title": "G5",
+       "description": "Describe how any results of monitoring undertaken in accordance with the monitoring plan have been disseminated and made publicly available on the internet. Describe the means by which summaries (at least) of the results have been communicated to the communities and other stakeholders.",
+       "readOnly": false,
+       "examples": [
+        "example"
+       ],
+       "type": "string",
+       "$comment": "{\"term\":\"describe\",\"@id\":\"https://www.schema.org/text\",\"availableOptions\":[],\"orderPosition\":0}"
+      }
+     },
+     "required": [
+      "@context",
+      "type",
+      "describe"
+     ],
+     "additionalProperties": false,
+     "$defs": {}
+    },
+    "context": {
+     "@context": {
+      "@version": 1.1,
+      "@vocab": "https://w3id.org/traceability/#undefinedTerm",
+      "id": "@id",
+      "type": "@type",
+      "580d63f3-053d-4119-a180-1fe85f64f244": {
+       "@id": "schema:580d63f3-053d-4119-a180-1fe85f64f244#580d63f3-053d-4119-a180-1fe85f64f244",
+       "@context": {
+        "describe": {
+         "@type": "https://www.schema.org/text"
+        }
+       }
+      }
+     }
+    },
+    "id": "000000000000000000000002"
+   },
+   {
+    "name": "Monitoring (trimmed)",
+    "description": "Monitoring (trimmed)",
+    "entity": "NONE",
+    "iri": "#bbbbbbbb-0000-4000-8000-000000000001",
+    "uuid": "bbbbbbbb-0000-4000-8000-000000000001",
+    "defs": [
+     "#bbbbbbbb-0000-4000-8000-000000000001",
+     "#580d63f3-053d-4119-a180-1fe85f64f244"
+    ],
+    "document": "{\"$id\": \"#bbbbbbbb-0000-4000-8000-000000000001\", \"title\": \"Monitoring (trimmed)\", \"type\": \"object\", \"properties\": {\"@context\": {\"readOnly\": true}, \"type\": {\"readOnly\": true}, \"plan\": {\"$ref\": \"#580d63f3-053d-4119-a180-1fe85f64f244\", \"description\": \"5.3 Monitoring Plan\"}}, \"required\": [\"type\", \"plan\"], \"$defs\": {\"#580d63f3-053d-4119-a180-1fe85f64f244\": {\"$id\": \"#580d63f3-053d-4119-a180-1fe85f64f244\", \"$comment\": \"{ \\\"@id\\\": \\\"schema:580d63f3-053d-4119-a180-1fe85f64f244#580d63f3-053d-4119-a180-1fe85f64f244\\\", \\\"term\\\": \\\"580d63f3-053d-4119-a180-1fe85f64f244\\\" }\", \"title\": \"3.1.4 Dissemination of Monitoring Plan and Results\", \"description\": \"3.1.4 Dissemination of Monitoring Plan and Results\", \"type\": \"object\", \"properties\": {\"@context\": {\"oneOf\": [{\"type\": \"string\"}, {\"type\": \"array\", \"items\": {\"type\": \"string\"}}], \"readOnly\": true}, \"type\": {\"oneOf\": [{\"type\": \"string\"}, {\"type\": \"array\", \"items\": {\"type\": \"string\"}}], \"readOnly\": true}, \"id\": {\"type\": \"string\", \"readOnly\": true}, \"describe\": {\"title\": \"G5\", \"description\": \"Describe how any results of monitoring undertaken in accordance with the monitoring plan have been disseminated and made publicly available on the internet. Describe the means by which summaries (at least) of the results have been communicated to the communities and other stakeholders.\", \"readOnly\": false, \"examples\": [\"example\"], \"type\": \"string\", \"$comment\": \"{\\\"term\\\":\\\"describe\\\",\\\"@id\\\":\\\"https://www.schema.org/text\\\",\\\"availableOptions\\\":[],\\\"orderPosition\\\":0}\"}}, \"required\": [\"@context\", \"type\", \"describe\"], \"additionalProperties\": false, \"$defs\": {}}, \"#bbbbbbbb-0000-4000-8000-0000000000ee\": {\"$id\": \"#bbbbbbbb-0000-4000-8000-0000000000ee\", \"description\": \"Value applied for COMF (re-derived on import)\"}}}",
+    "topicId": "0.0.10332824",
+    "sourceVersion": "",
+    "iwaVersion": "1.0.0",
+    "createDate": "2026-09-02T10:34:16.263Z"
+   }
+  ]
+ }
+}

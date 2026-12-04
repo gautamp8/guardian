@@ -82,6 +82,7 @@ request each; the map is one request for all of them.
 gdn block about --names               # every block type this instance knows
 gdn block about requestVcDocumentBlock  # its inputs, events, children, controls
 gdn policy export <policyId> --out base.policy   # start from a known-good one
+gdn policy fingerprint <policyId> --bundle x.policy  # is the live policy this bundle? exits 1 when not
 gdn policy validate policy.json       # exits 1 when invalid
 ```
 
