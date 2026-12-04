@@ -1,4 +1,4 @@
-"""gdn — command line interface to a Hedera Guardian instance.
+"""gdn: a command line interface to a Hedera Guardian instance.
 
 Authenticates once against a named instance and exposes the operations a
 methodology digitization needs, so that an agent or a script drives Guardian
@@ -2063,10 +2063,16 @@ def build_parser() -> argparse.ArgumentParser:
         return leaf
 
     def policy_arg(p):
-        p.add_argument("policy_id")
+        p.add_argument("policy_id", help="policy id: 24 hexadecimal characters, from `gdn policy list`")
 
     def limit_arg(p):
         p.add_argument("--limit", type=int, help="stop after this many rows (default: all of them)")
+
+    def out_arg(p):
+        p.add_argument("--out", help="file to write (default: the name the server suggests)")
+
+    def yes_arg(p):
+        p.add_argument("--yes", action="store_true", help="confirm; the command refuses to run without it")
 
     # ---- session
     def login_args(p):
@@ -2079,7 +2085,7 @@ def build_parser() -> argparse.ArgumentParser:
     single("whoami", "show the authenticated account", None, cmd_whoami)
     single("profiles", "list configured instances", None, cmd_profiles)
     single("use", "make a configured profile the current one",
-           lambda p: p.add_argument("name"), cmd_use)
+           lambda p: p.add_argument("name", help="profile name, from `gdn profiles`"), cmd_use)
     single("about", "report the instance's Guardian version", None, cmd_about)
     single("ping", "report what the instance exposes and what this account may use", None, cmd_ping)
 
@@ -2092,10 +2098,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     schema("list", "list schemas; all of them unless a topic is named",
            lambda p: (topic_args(p), limit_arg(p)), cmd_schema_list)
-    schema("show", "show one schema", lambda p: p.add_argument("schema_id"), cmd_schema_show)
-    schema("tree", "show a schema and its sub-schemas", lambda p: p.add_argument("schema_id"), cmd_schema_tree)
+    def schema_arg(p):
+        p.add_argument("schema_id", help="schema id, from `gdn schema list`")
+
+    schema("show", "show one schema", schema_arg, cmd_schema_show)
+    schema("tree", "show a schema and its sub-schemas", schema_arg, cmd_schema_tree)
     schema("sample", "generate an example document for a schema, or fill a test document's blank text fields",
-           lambda p: (p.add_argument("schema_id", help="schema IRI (or, with --bundle, its name)"),
+           lambda p: (p.add_argument("schema_id", help="schema id (with --bundle: its IRI, name or uuid)"),
                       p.add_argument("--fill-blanks", metavar="FILE",
                                      help="a document or fixture whose blank plain-text fields to fill; "
                                           "identifiers, enums, files and inactive branches are left alone"),
@@ -2103,50 +2112,54 @@ def build_parser() -> argparse.ArgumentParser:
                       p.add_argument("--bundle", help="read the schema from a .policy file or unzipped bundle, offline"),
                       p.add_argument("--out", help="write the filled document here and report what changed")),
            cmd_schema_sample)
-    schema("preview", "validate a workbook without importing", lambda p: p.add_argument("file"), cmd_schema_preview)
+    schema("preview", "validate a workbook without importing",
+           lambda p: p.add_argument("file", help="schema import workbook (.xlsx)"), cmd_schema_preview)
     schema("import", "import a workbook into a policy topic",
-           lambda p: (p.add_argument("file"), topic_args(p),
+           lambda p: (p.add_argument("file", help="schema import workbook (.xlsx)"), topic_args(p),
                       p.add_argument("--dry-run", action="store_true", help="preview only, no topic needed")),
            cmd_schema_import)
     schema("export", "export a schema as a workbook",
-           lambda p: (p.add_argument("schema_id"), p.add_argument("--out")), cmd_schema_export)
-    schema("template", "download the empty import workbook",
-           lambda p: p.add_argument("--out"), cmd_schema_template)
+           lambda p: (schema_arg(p), out_arg(p)), cmd_schema_export)
+    schema("template", "download the empty import workbook", out_arg, cmd_schema_template)
     schema("publish", "publish a schema",
-           lambda p: (p.add_argument("schema_id"), p.add_argument("--version", required=True)), cmd_schema_publish)
-    schema("delete", "delete a draft schema",
-           lambda p: (p.add_argument("schema_id"), p.add_argument("--yes", action="store_true")), cmd_schema_delete)
+           lambda p: (schema_arg(p), p.add_argument("--version", required=True, help="version to publish, e.g. 1.0.0")),
+           cmd_schema_publish)
+    schema("delete", "delete a draft schema", lambda p: (schema_arg(p), yes_arg(p)), cmd_schema_delete)
 
     # ---- policy
     policy = group("policy", "policies and their lifecycle")
     policy("list", "list policies", limit_arg, cmd_policy_list)
     policy("show", "show one policy", policy_arg, cmd_policy_show)
     policy("create", "create a draft policy",
-           lambda p: (p.add_argument("--name", required=True), p.add_argument("--description", required=True),
-                      p.add_argument("--role", action="append", help="policy role (repeatable)")),
+           lambda p: (p.add_argument("--name", required=True, help="policy name"),
+                      p.add_argument("--description", required=True, help="policy description"),
+                      p.add_argument("--role", action="append",
+                                     help="policy role (default: Project Proponent and VVB)")),
            cmd_policy_create)
     policy("import", "import a .policy bundle or .xlsx",
-           lambda p: (p.add_argument("file"),
+           lambda p: (p.add_argument("file", help="a .policy bundle, or a policy workbook (.xlsx)"),
                       p.add_argument("--tool", action="append",
                                      metavar="OLD=NEW",
                                      help="remap a tool the bundle references to one published "
                                           "here, by Hedera message id (repeatable)")),
            cmd_policy_import)
     policy("import-message", "import a published policy by Hedera message id",
-           lambda p: p.add_argument("message_id"), cmd_policy_import_message)
+           lambda p: p.add_argument("message_id", help="Hedera message id of the published policy"),
+           cmd_policy_import_message)
     policy("update", "replace a policy's configuration from a file",
            lambda p: (policy_arg(p), p.add_argument("file", help="JSON with a `config` block tree")),
            cmd_policy_update)
     policy("preview", "inspect a bundle, and check the tools it needs resolve here",
-           lambda p: (p.add_argument("file"),
+           lambda p: (p.add_argument("file", help="a .policy bundle"),
                       p.add_argument("--full", action="store_true", help="include the whole preview")),
            cmd_policy_preview)
     policy("validate", "validate a policy config file or a policy id; exits 1 when invalid",
-           lambda p: (p.add_argument("file", metavar="file|policyId"),
+           lambda p: (p.add_argument("file", metavar="file|policyId",
+                                     help="a policy config file (JSON), or the id of a policy on the instance"),
                       p.add_argument("--full", action="store_true", help="include the whole validation report")),
            cmd_policy_validate)
     policy("export", "export a policy bundle",
-           lambda p: (policy_arg(p), p.add_argument("--out"),
+           lambda p: (policy_arg(p), out_arg(p),
                       p.add_argument("--xlsx", action="store_true", help="export as a workbook instead")),
            cmd_policy_export)
     policy("fingerprint", "compare a live policy with a local bundle by content; exits 1 when they differ",
@@ -2154,18 +2167,20 @@ def build_parser() -> argparse.ArgumentParser:
                                                     help="the .policy file (or unzipped directory) it should be")),
            cmd_policy_fingerprint)
     policy("delete", "delete a draft policy",
-           lambda p: (policy_arg(p), p.add_argument("--yes", action="store_true", help="confirm the deletion"),
+           lambda p: (policy_arg(p), yes_arg(p),
                       p.add_argument("--no-wait", action="store_true", help="return the task id without waiting")),
            cmd_policy_delete)
     policy("dry-run", "switch a policy into dry run", policy_arg, cmd_policy_dry_run)
     policy("draft", "return a policy to draft", policy_arg, cmd_policy_draft)
     policy("publish", "publish a policy to Hedera",
-           lambda p: (policy_arg(p), p.add_argument("--version", required=True),
-                      p.add_argument("--yes", action="store_true"),
-                      p.add_argument("--no-wait", action="store_true")),
+           lambda p: (policy_arg(p), p.add_argument("--version", required=True, help="version to publish, e.g. 1.0.0"),
+                      yes_arg(p),
+                      p.add_argument("--no-wait", action="store_true", help="return the task id without waiting")),
            cmd_policy_publish)
     policy("discontinue", "discontinue a published policy",
-           lambda p: (policy_arg(p), p.add_argument("--date"), p.add_argument("--yes", action="store_true")),
+           lambda p: (policy_arg(p),
+                      p.add_argument("--date", help="discontinue at this ISO 8601 time (default: now)"),
+                      yes_arg(p)),
            cmd_policy_discontinue)
     policy("restart", "reset dry run state", policy_arg, cmd_policy_restart)
     policy("lifecycle", "the run this policy expects, in order, derived from its blocks",
@@ -2178,9 +2193,10 @@ def build_parser() -> argparse.ArgumentParser:
     policy("artifacts", "documents produced during dry run", policy_arg, cmd_policy_artifacts)
     policy("transactions", "simulated Hedera transactions from the dry run", policy_arg, cmd_policy_transactions)
     policy("documents", "documents the policy holds",
-           lambda p: (policy_arg(p), p.add_argument("--type", default="VC", choices=["VC", "VP", "DID"]),
+           lambda p: (policy_arg(p), p.add_argument("--type", default="VC", choices=["VC", "VP", "DID"],
+                                                     help="kind of document: verifiable credential, presentation or DID"),
                       p.add_argument("--include", action="store_true", help="include the document bodies"),
-                      p.add_argument("--limit", type=int, default=100)),
+                      p.add_argument("--limit", type=int, default=100, help="stop after this many documents")),
            cmd_policy_documents)
     policy("navigation", "the policy's navigation, per role", policy_arg, cmd_policy_navigation)
     policy("groups", "role groups in the policy", policy_arg, cmd_policy_groups)
@@ -2192,9 +2208,11 @@ def build_parser() -> argparse.ArgumentParser:
     user("create", "create a virtual user", policy_arg, cmd_user_create)
     user("list", "list virtual users", policy_arg, cmd_user_list)
     user("login", "act as a virtual user",
-         lambda p: (policy_arg(p), p.add_argument("did", metavar="did|username|id")), cmd_user_login)
+         lambda p: (policy_arg(p), p.add_argument("did", metavar="did|username|id",
+                                                  help="the virtual user, from `gdn user list`")), cmd_user_login)
     user("role", "put the current virtual user into a policy role",
-         lambda p: (policy_arg(p), p.add_argument("role")), cmd_user_role)
+         lambda p: (policy_arg(p), p.add_argument("role", help="role name exactly as the policy defines it")),
+         cmd_user_role)
 
     # ---- blocks
     block = group("block", "workflow blocks")
@@ -2204,33 +2222,38 @@ def build_parser() -> argparse.ArgumentParser:
           cmd_block_about)
     block("tree", "the whole block tree of a policy", policy_arg, cmd_block_tree)
     block("map", "every tag in the policy against its block id", policy_arg, cmd_block_map)
+    def tag_arg(p):
+        p.add_argument("tag", help="block tag, from `gdn block map`")
+
     block("show", "resolve a block by tag and read its state",
-          lambda p: (policy_arg(p), p.add_argument("tag")), cmd_block_show)
+          lambda p: (policy_arg(p), tag_arg(p)), cmd_block_show)
     block("send", "submit a document to a block by tag",
-          lambda p: (policy_arg(p), p.add_argument("tag"), p.add_argument("file", help="JSON document")),
+          lambda p: (policy_arg(p), tag_arg(p), p.add_argument("file", help="JSON document")),
           cmd_block_send)
     block("history", "what a block has seen during the dry run",
-          lambda p: (policy_arg(p), p.add_argument("tag")), cmd_block_history)
+          lambda p: (policy_arg(p), tag_arg(p)), cmd_block_history)
     block("external", "push external measurement data to a block",
-          lambda p: (policy_arg(p), p.add_argument("tag"), p.add_argument("file", help="JSON document")),
+          lambda p: (policy_arg(p), tag_arg(p), p.add_argument("file", help="JSON document")),
           cmd_block_external)
 
     # ---- savepoints
     savepoint = group("savepoint", "dry run savepoints")
     savepoint("list", "list savepoints", policy_arg, cmd_savepoint_list)
     savepoint("create", "freeze the current dry run state",
-              lambda p: (policy_arg(p), p.add_argument("--name", required=True),
+              lambda p: (policy_arg(p), p.add_argument("--name", required=True, help="savepoint name"),
                          p.add_argument("--path", action="append",
                                         help="position in the savepoint branch tree (repeatable)")),
               cmd_savepoint_create)
+    def savepoint_arg(p):
+        p.add_argument("savepoint_id", help="savepoint id, from `gdn savepoint list`")
+
     savepoint("restore", "rewind the dry run to a savepoint",
-              lambda p: (policy_arg(p), p.add_argument("savepoint_id")), cmd_savepoint_restore)
+              lambda p: (policy_arg(p), savepoint_arg(p)), cmd_savepoint_restore)
     savepoint("rename", "rename a savepoint",
-              lambda p: (policy_arg(p), p.add_argument("savepoint_id"), p.add_argument("--name", required=True)),
+              lambda p: (policy_arg(p), savepoint_arg(p), p.add_argument("--name", required=True, help="new name")),
               cmd_savepoint_rename)
     savepoint("delete", "delete a savepoint",
-              lambda p: (policy_arg(p), p.add_argument("savepoint_id"),
-                         p.add_argument("--yes", action="store_true"),
+              lambda p: (policy_arg(p), savepoint_arg(p), yes_arg(p),
                          p.add_argument("--force", action="store_true",
                                         help="delete even the currently selected savepoint")),
               cmd_savepoint_delete)
@@ -2240,10 +2263,11 @@ def build_parser() -> argparse.ArgumentParser:
     record("status", "is this policy recording or replaying", policy_arg, cmd_record_status)
     record("start", "start recording", policy_arg, cmd_record_start)
     record("stop", "stop recording and save the file",
-           lambda p: (policy_arg(p), p.add_argument("--out")), cmd_record_stop)
+           lambda p: (policy_arg(p), out_arg(p)), cmd_record_stop)
     record("actions", "the actions recorded so far", policy_arg, cmd_record_actions)
     record("replay", "replay a recording against this policy",
-           lambda p: (policy_arg(p), p.add_argument("file")), cmd_replay_start)
+           lambda p: (policy_arg(p), p.add_argument("file", help="a recording, from `gdn record stop`")),
+           cmd_replay_start)
     record("replay-stop", "stop a replay in progress", policy_arg, cmd_replay_stop)
     record("results", "the result of the last replay", policy_arg, cmd_replay_results)
     record("details", "step-by-step detail of the last replay", policy_arg, cmd_replay_details)
@@ -2251,62 +2275,72 @@ def build_parser() -> argparse.ArgumentParser:
     # ---- tests
     test = group("test", "recorded policy tests")
     test("list", "list tests attached to a policy", policy_arg, cmd_test_list)
+    def test_arg(p):
+        p.add_argument("test_id", help="test id, from `gdn test list`")
+
     test("add", "attach a recorded test",
-         lambda p: (policy_arg(p), p.add_argument("file")), cmd_test_add)
-    test("start", "replay a recorded test",
-         lambda p: (policy_arg(p), p.add_argument("test_id")), cmd_test_start)
-    test("stop", "stop a running test",
-         lambda p: (policy_arg(p), p.add_argument("test_id")), cmd_test_stop)
+         lambda p: (policy_arg(p), p.add_argument("file", help="a recording, from `gdn record stop`")), cmd_test_add)
+    test("start", "replay a recorded test", lambda p: (policy_arg(p), test_arg(p)), cmd_test_start)
+    test("stop", "stop a running test", lambda p: (policy_arg(p), test_arg(p)), cmd_test_stop)
     test("details", "read a test result; exits 1 on failure",
-         lambda p: (policy_arg(p), p.add_argument("test_id")), cmd_test_details)
-    test("delete", "remove a test",
-         lambda p: (policy_arg(p), p.add_argument("test_id"), p.add_argument("--yes", action="store_true")),
-         cmd_test_delete)
+         lambda p: (policy_arg(p), test_arg(p)), cmd_test_details)
+    test("delete", "remove a test", lambda p: (policy_arg(p), test_arg(p), yes_arg(p)), cmd_test_delete)
 
     # ---- tools and modules
     tool = group("tool", "methodology tools")
     tool("list", "list tools", limit_arg, cmd_tool_list)
-    tool("show", "show one tool", lambda p: p.add_argument("tool_id"), cmd_tool_show)
+    def tool_arg(p):
+        p.add_argument("tool_id", help="tool id, from `gdn tool list`")
+
+    def tool_message_arg(p):
+        p.add_argument("message_id", help="Hedera message id of the published tool")
+
+    tool("show", "show one tool", tool_arg, cmd_tool_show)
     tool("import", "import a tool bundle, or pull a published one by message id",
-         lambda p: (p.add_argument("file", nargs="?"),
+         lambda p: (p.add_argument("file", nargs="?", help="a tool bundle file"),
                     p.add_argument("--message", help="Hedera message id of a published tool")),
          cmd_tool_import)
     tool("check", "can this instance resolve a published tool; exits 1 when not",
-         lambda p: p.add_argument("message_id"), cmd_tool_check)
-    tool("preview", "inspect a published tool by Hedera message id",
-         lambda p: p.add_argument("message_id"), cmd_tool_preview)
-    tool("export", "export a tool bundle",
-         lambda p: (p.add_argument("tool_id"), p.add_argument("--out")), cmd_tool_export)
+         tool_message_arg, cmd_tool_check)
+    tool("preview", "inspect a published tool by Hedera message id", tool_message_arg, cmd_tool_preview)
+    tool("export", "export a tool bundle", lambda p: (tool_arg(p), out_arg(p)), cmd_tool_export)
     tool("validate", "validate a tool config; exits 1 when invalid",
-         lambda p: p.add_argument("file"), cmd_tool_validate)
+         lambda p: p.add_argument("file", help="a tool config, as JSON"), cmd_tool_validate)
 
     module = group("module", "policy modules")
     module("list", "list modules", limit_arg, cmd_module_list)
-    module("show", "show one module", lambda p: p.add_argument("uuid"), cmd_module_show)
-    module("import", "import a module bundle", lambda p: p.add_argument("file"), cmd_module_import)
-    module("export", "export a module bundle",
-           lambda p: (p.add_argument("uuid"), p.add_argument("--out")), cmd_module_export)
+    def module_arg(p):
+        p.add_argument("uuid", help="module uuid, from `gdn module list`")
+
+    module("show", "show one module", module_arg, cmd_module_show)
+    module("import", "import a module bundle",
+           lambda p: p.add_argument("file", help="a module bundle file"), cmd_module_import)
+    module("export", "export a module bundle", lambda p: (module_arg(p), out_arg(p)), cmd_module_export)
 
     # ---- artifacts and tokens
     artifact = group("artifact", "files attached to a policy or tool")
-    artifact("list", "list artifacts", lambda p: p.add_argument("--policy"), cmd_artifact_list)
+    artifact("list", "list artifacts",
+             lambda p: p.add_argument("--policy", help="only this policy's artifacts"), cmd_artifact_list)
     artifact("upload", "attach a file to a policy or tool",
-             lambda p: (p.add_argument("parent_id"), p.add_argument("file")), cmd_artifact_upload)
+             lambda p: (p.add_argument("parent_id", help="id of the policy or tool to attach the file to"),
+                        p.add_argument("file", help="the file to attach")), cmd_artifact_upload)
     artifact("delete", "remove an artifact",
-             lambda p: (p.add_argument("artifact_id"), p.add_argument("--yes", action="store_true")),
+             lambda p: (p.add_argument("artifact_id", help="artifact id, from `gdn artifact list`"), yes_arg(p)),
              cmd_artifact_delete)
 
     token = group("token", "tokens")
     token("list", "list tokens", limit_arg, cmd_token_list)
-    token("show", "show one token", lambda p: p.add_argument("token_id"), cmd_token_show)
+    token("show", "show one token",
+          lambda p: p.add_argument("token_id", help="the tokenId `gdn token list` reports"), cmd_token_show)
 
     trust = group("trustchain", "issued credentials and their provenance")
     trust("list", "list trust chains", limit_arg, cmd_trustchain_list)
-    trust("show", "show one trust chain", lambda p: p.add_argument("hash"), cmd_trustchain_show)
+    trust("show", "show one trust chain",
+          lambda p: p.add_argument("hash", help="the hash or id `gdn trustchain list` reports"), cmd_trustchain_show)
 
     # ---- tasks and escape hatch
     single("task", "read an asynchronous task",
-           lambda p: (p.add_argument("task_id"),
+           lambda p: (p.add_argument("task_id", help="task id, as an asynchronous command returns it"),
                       p.add_argument("--wait", type=int, nargs="?", const=300,
                                      help="block until it finishes, up to N seconds")),
            cmd_task_show)
@@ -2321,7 +2355,8 @@ def build_parser() -> argparse.ArgumentParser:
             cmd_payload_keys)
 
     single("raw", "call any endpoint directly",
-           lambda p: (p.add_argument("method"), p.add_argument("path", help="path under /api/v1, e.g. /policies"),
+           lambda p: (p.add_argument("method", help="HTTP method, e.g. GET, POST, PUT or DELETE"),
+                      p.add_argument("path", help="path under /api/v1, e.g. /policies"),
                       p.add_argument("--data", help="JSON body, inline or a file path"),
                       p.add_argument("--param", action="append", help="query parameter, key=value (repeatable)")),
            cmd_raw)
@@ -2335,7 +2370,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument(
             "--publish", action="store_true",
             help="also publish to Hedera. Spends HBAR, and the published policy "
-                 "cannot be deleted afterwards — only discontinued",
+                 "cannot be deleted afterwards, only discontinued",
         )
 
     single("selftest", "exercise every command against the instance and report pass/fail",
