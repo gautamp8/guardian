@@ -1,0 +1,60 @@
+name: gdn
+
+# Offline tests for gdn, the command line interface in gdn/. They need no
+# Guardian instance and no secrets, so they run on a GitHub-hosted runner.
+# The live suite (`gdn selftest`) needs an instance and is not run here.
+on:
+  push:
+    paths:
+      - 'gdn/**'
+      - '.github/workflows/gdn.yml'
+  pull_request:
+    paths:
+      - 'gdn/**'
+      - '.github/workflows/gdn.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gdn-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-tests:
+    name: Offline tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.8', '3.9', '3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Run the offline tests with pytest
+        run: uv run --no-project --python ${{ matrix.python-version }} --with pytest pytest gdn/tests -v
+
+      - name: Run each test file directly, without pytest
+        run: |
+          for test in gdn/tests/test_*.py; do
+            uv run --no-project --python ${{ matrix.python-version }} python "$test"
+          done
+
+      - name: Install the package and run it
+        run: |
+          uv tool install --python ${{ matrix.python-version }} ./gdn
+          "$(uv tool dir --bin)/gdn" --version
+          "$(uv tool dir --bin)/gdn" --help > /dev/null
