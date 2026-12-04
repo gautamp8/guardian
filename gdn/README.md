@@ -51,6 +51,8 @@ Commands return these exit codes:
 
 `gdn skills install` copies the bundled skills that teach a coding agent to operate Guardian with gdn and to digitise a methodology into a policy. By default it places them in `.claude/skills/`. Pass `--agent codex` or `--agent agents` for `.agents/skills/`, or `--global` for your home directory. `gdn skills list` names them.
 
+The skills live in [`skills/`](../skills/README.md). [`skills/gdn/SKILL.md`](../skills/gdn/SKILL.md) covers gdn's commands, the workbook format and the Guardian behaviours that cost time when not known in advance, and the other skills use gdn to digitise a methodology.
+
 [`AGENTS.md`](AGENTS.md) is for an agent that changes gdn itself.
 
 ## Layout
@@ -70,6 +72,5 @@ hatch_build.py  build hooks: bundle ../skills, rewrite README links for PyPI
 bin/gdn         runs gdn from a checkout; put bin/ on PATH
 scripts/        generates docs/gdn/command-reference.md
 tests/          offline tests (pytest, or run each file with python3)
-SKILL.md        the agent skill for using gdn
 AGENTS.md       notes for changing gdn (CLAUDE.md points here)
 ```

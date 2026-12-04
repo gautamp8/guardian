@@ -216,4 +216,4 @@ Every dry run starts with one virtual user, `Administrator`, which is the Standa
 * The [command reference](command-reference.md) lists every command, including how to record a session and keep it as a test (`gdn record`, `gdn test`).
 * [Guardian behaviours worth knowing](guardian-behaviours.md) explains what gdn handles for you, which matters as soon as you call the API another way.
 * [Troubleshooting](troubleshooting.md) lists common errors.
-* [`gdn/SKILL.md`](../../gdn/SKILL.md) teaches a coding agent to operate Guardian with gdn.
+* The [Guardian agent skills](../../skills/README.md) teach a coding agent to operate Guardian with gdn and to digitise a methodology with it.
