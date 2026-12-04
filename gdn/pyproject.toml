@@ -1,0 +1,49 @@
+# gdn is installable on its own, from this directory:
+#   uv tool install ./gdn                      (from a clone of the repository)
+#   uv tool install "git+https://github.com/<owner>/guardian@<branch>#subdirectory=gdn"
+#   pipx install "git+https://github.com/<owner>/guardian@<branch>#subdirectory=gdn"
+# This directory is the `gdn` package itself, so it is mapped onto the package
+# name rather than laid out as src/gdn. The standard library is the only runtime
+# dependency.
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "guardian-gdn"
+dynamic = ["version"]
+description = "A command line interface to the Hedera Guardian REST API, for people, scripts and coding agents"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []
+keywords = ["guardian", "hedera", "dmrv", "carbon", "methodology", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Utilities",
+]
+
+[project.scripts]
+gdn = "gdn.cli:main"
+
+[tool.setuptools]
+package-dir = { "gdn" = "." }
+packages = ["gdn"]
+include-package-data = false
+
+[tool.setuptools.dynamic]
+version = { attr = "gdn.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

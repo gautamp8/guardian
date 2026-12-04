@@ -34,6 +34,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import __version__ as VERSION
 from .errors import (
     EXIT_UNAVAILABLE,
     GuardianError,
@@ -43,8 +44,6 @@ from .errors import (
     html_summary,
     looks_like_html,
 )
-
-VERSION = "0.2.0"
 
 # Guardian's Fastify gateway registers a raw body parser for this exact string.
 # `application/octet-stream` is rejected with 415, and multipart is rejected
