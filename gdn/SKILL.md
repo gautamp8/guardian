@@ -28,7 +28,8 @@ does.
 
 ```bash
 gdn whoami          # exits 2 when no session is stored
-gdn profiles        # which instances are configured, and which is current
+gdn profiles        # which instances are configured, which is current, and whether each
+                    # session is valid / refreshable / expired (read from the token, no network)
 gdn ping            # what the instance exposes; works unauthenticated
 ```
 

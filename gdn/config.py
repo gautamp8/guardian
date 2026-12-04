@@ -15,9 +15,12 @@ sandbox can run without touching the file:
 
 from __future__ import annotations
 
+import base64
+import datetime
 import json
 import os
 import stat
+import time
 from typing import Any, Dict, Optional
 
 CONFIG_DIR = os.path.expanduser(os.environ.get("GUARDIAN_CONFIG_DIR", "~/.guardian"))
@@ -155,13 +158,83 @@ def use_profile(name: str) -> Dict[str, Any]:
     return {"current": name, **profiles[name]}
 
 
-def list_profiles() -> Dict[str, Any]:
+def token_expiry(token: str) -> Optional[float]:
+    """Expiry of a JWT as epoch seconds, read locally; None when it cannot be read.
+
+    The signature is not checked -- this answers "is it worth sending", not "is it
+    genuine". Guardian's tokens carry `expireAt` in milliseconds rather than the
+    standard `exp` in seconds; both are accepted, and an ISO string too.
+    """
+    parts = (token or "").split(".")
+    if len(parts) != 3:
+        return None
+    try:
+        pad = parts[1] + "=" * (-len(parts[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(pad.encode()).decode())
+    except (ValueError, UnicodeDecodeError):
+        return None
+    for key in ("exp", "expireAt", "expiresAt", "expiresOn"):
+        value = claims.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value / 1000.0 if value > 1e11 else float(value)
+        if isinstance(value, str):
+            try:
+                return datetime.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                continue
+    return None
+
+
+def session_state(entry: Dict[str, Any], now: Optional[float] = None) -> Dict[str, Any]:
+    """What a stored session is good for, without asking the server.
+
+    `valid`        the access token is unexpired
+    `refreshable`  it has expired, but the refresh token has not; the next call renews it
+    `expired`      both have expired (or nothing usable is stored): `gdn login`
+    `unknown`      a token is stored but is not a JWT; only the server can say
+    `none`         no token stored
+
+    A token that is present but long expired used to be reported as
+    `authenticated: true`, and the first command then failed with "not
+    authenticated" -- the profile listing said one thing and the instance another.
+    """
+    now = time.time() if now is None else now
+    token = entry.get("token") or ""
+    refresh = entry.get("refreshToken") or ""
+    if not token and not refresh:
+        return {"session": "none", "authenticated": False}
+    t_exp, r_exp = token_expiry(token), token_expiry(refresh)
+    out: Dict[str, Any] = {}
+    if t_exp is not None:
+        out["tokenExpiresAt"] = _iso(t_exp)
+    if r_exp is not None:
+        out["refreshExpiresAt"] = _iso(r_exp)
+    if token and t_exp is None and r_exp is None:
+        # not a readable JWT: an unknown expiry is neither a pass nor a fail
+        out.update(session="unknown", authenticated=None)
+        return out
+    if token and t_exp is not None and t_exp > now:
+        state = "valid"
+    elif refresh and (r_exp is None or r_exp > now):
+        state = "refreshable"
+    else:
+        state = "expired"
+    out["session"] = state
+    out["authenticated"] = state in ("valid", "refreshable")
+    return out
+
+
+def _iso(epoch: float) -> str:
+    return datetime.datetime.fromtimestamp(epoch, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def list_profiles(now: Optional[float] = None) -> Dict[str, Any]:
     config = _read(CONFIG_PATH)
     creds = _read(CREDENTIALS_PATH)
     return {
         "current": config.get("current", ""),
         "profiles": {
-            name: {**spec, "authenticated": bool((creds.get(name) or {}).get("token"))}
+            name: {**spec, **session_state(creds.get(name) or {}, now)}
             for name, spec in (config.get("profiles") or {}).items()
         },
         "config_path": CONFIG_PATH,

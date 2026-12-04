@@ -96,6 +96,16 @@ def both(*assertions: Assertion) -> Assertion:
     return check
 
 
+def current_session_usable(data: Any) -> str:
+    """The profile in use reports a session state, and it is one a request can use."""
+    profiles = (data or {}).get("profiles") or {}
+    current = profiles.get((data or {}).get("current") or "") or {}
+    state = current.get("session")
+    if state is None:
+        return "the current profile carries no session state"
+    return "" if state in ("valid", "refreshable") else f"current profile session is {state!r}"
+
+
 # ---- runner --------------------------------------------------------------
 
 
@@ -175,7 +185,7 @@ def read_checks(policy_id: str, schema_id: str, dry_run_id: str, draft_id: str) 
     checks = [
         Check("about", ["about"], 0, has("version")),
         Check("whoami", ["whoami"], 0, has("username", "role")),
-        Check("profiles", ["profiles"], 0, has("current")),
+        Check("profiles", ["profiles"], 0, both(has("current"), current_session_usable)),
         Check("ping", ["ping"], 0, has("available")),
         Check("policy list", ["policy", "list"], 0, at_least(1)),
         Check("policy categories", ["policy", "categories"], 0, nonempty),

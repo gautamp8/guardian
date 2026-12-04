@@ -106,7 +106,7 @@ TABLE_COLUMNS = (
     "id", "name", "username", "did", "active", "role", "version", "status", "topicId",
     "messageId", "iri", "entity", "uuid", "endpoint", "tag", "blockType",
     "tokenId", "url", "profile", "ok", "command", "available", "note", "current",
-    "authenticated", "value",
+    "authenticated", "session", "tokenExpiresAt", "value",
 )
 
 
