@@ -146,8 +146,10 @@ def normalise_url(raw: str) -> str:
     shapes that would otherwise fail deep inside urllib with a message that
     names neither the URL nor the mistake.
     """
-    url = (raw or "").strip().rstrip("/")
-    if not url:
+    # Trailing slashes are dropped from the path below, not here: stripping them
+    # first turned "https://" into "https:", which then passed as a host name.
+    url = (raw or "").strip()
+    if not url.rstrip("/"):
         raise UsageError("no instance URL", "pass --url or run `gdn login --url ...`")
     if "://" not in url:
         url = "https://" + url
