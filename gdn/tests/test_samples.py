@@ -4,7 +4,7 @@
   leaves alone   identifiers and reference ids, enums, patterns, files, hidden and read-only
                  fields, value-applied tables, and fields of an inactive condition branch
 
-Run: python3 gdn/tests/test_samples.py
+Run: python3 gdn/tests/test_samples.py, or pytest gdn/tests
 """
 from __future__ import annotations
 
@@ -29,7 +29,8 @@ SCHEMA = {"type": "object", "properties": {
         "allOf": [{"if": {"properties": {"toggle": {"const": "Yes"}}},
                    "then": {"properties": {"onlyWhenYes": f("Only when yes")}}}]}}}
 
-def check():
+def test_fill_blanks_fills_plain_text_only():
+    """fill_blanks fills plain text only, in active branches and existing rows"""
     doc = {"document": {"credentialSubject": [{"mr": {"comments": "", "filledAlready": "kept", "toggle": "No",
            "rows": [{"note": "", "calculationUnit": "", "projectAreaReferenceId": ""}],
            "valuesApplied": [{"note": "", "calculationUnit": "u1"}]}}]}}
@@ -48,4 +49,6 @@ def check():
     assert filled == ["mr.onlyWhenYes"], filled
 
 if __name__ == "__main__":
-    check(); print("  ok    fill_blanks fills plain text only, in active branches and existing rows\n\n1/1 passed")
+    from _runner import run
+
+    raise SystemExit(run(globals()))
