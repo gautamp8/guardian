@@ -586,8 +586,9 @@ def _explain_import_failure(client: Guardian, path: str, exc: GuardianError) -> 
         hint=f"this bundle references {len(unavailable)} tool(s) this instance cannot "
         f"resolve: {listing}. A policy references tools by Hedera message id, and only "
         "a published tool can be referenced. Either import and publish the tool here "
-        "first (`gdn tool import --message <id>` then `gdn tool publish`), or remap the "
-        "reference with `gdn policy import <bundle> --tool <oldId>=<localId>`",
+        "first (`gdn tool import --message <id>`, then publish it in the Guardian UI "
+        "or with `gdn raw PUT /tools/<toolId>/publish --data '{\"toolVersion\": \"1.0.0\"}'`), "
+        "or remap the reference with `gdn policy import <bundle> --tool <oldId>=<localId>`",
     )
 
 
