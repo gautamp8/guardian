@@ -18,7 +18,7 @@ uv tool install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirect
 gdn --version
 ```
 
-uv fetches the Guardian repository to build the package, so the first install takes longer than the size of gdn suggests.
+uv fetches the full history of the Guardian repository to build the package. With an empty uv cache, this took about 9 minutes on 4 December 2026 and left about 2 GB in uv's cache. [Installing from a clone](#install-from-a-clone) fetches only the `gdn` directory and takes seconds.
 
 If your shell reports `gdn: command not found`, the directory where uv installs commands is not on `PATH` yet. Run `uv tool update-shell` to add it, then open a new terminal.
 
@@ -35,19 +35,22 @@ pipx install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirectory
 gdn --version
 ```
 
-pipx installs through pip, which clones the full history of the Guardian repository before building gdn. In testing on 4 December 2026 this took about 15 minutes, so let it run.
+pipx installs through pip, which clones the full history of the Guardian repository before building gdn. In testing on 4 December 2026 this took about 15 minutes. [Installing from a clone](#install-from-a-clone) is much faster, and `pipx install ./gdn` works there too.
 
 If pipx's command directory is not on `PATH`, run `pipx ensurepath` to add it.
 
 ## Install from a clone
 
-Clone the `feat/gdn-cli` branch (or start from an existing checkout) and install from the `gdn` directory. `--depth 1` fetches only the latest commit, which saves most of the download:
+Clone the `feat/gdn-cli` branch and install from its `gdn` directory. The clone below fetches only the latest commit (`--depth 1`) and checks out only the `gdn` directory (`--sparse` and `sparse-checkout`), a few megabytes in all. On 4 December 2026 the clone and the install together took 5 seconds:
 
 ```bash
-git clone --depth 1 --branch feat/gdn-cli https://github.com/gautamp8/guardian.git
+git clone --depth 1 --filter=blob:none --sparse --branch feat/gdn-cli https://github.com/gautamp8/guardian.git
+git -C guardian sparse-checkout set gdn
 cd guardian
 uv tool install ./gdn          # or: pipx install ./gdn
 ```
+
+In an existing checkout of the repository, run `uv tool install ./gdn` from its root.
 
 To run gdn directly from the checkout without installing it, add `gdn/bin` to `PATH`. The script in `gdn/bin` finds the package next to it and runs it with the `python3` on your `PATH`:
 

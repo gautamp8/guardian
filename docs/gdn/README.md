@@ -30,7 +30,7 @@ gdn whoami
 gdn policy list --table
 ```
 
-`gdn login` asks for the password and stores a session, never the password. For pipx, installing from a clone, upgrades and removal, see [Installing gdn](installation.md). For Managed Guardian Service, profiles and environment variables, see [Logging in](authentication.md).
+The first install fetches the whole Guardian repository and took about 9 minutes in testing. [Installing gdn](installation.md#install-from-a-clone) shows a route that takes seconds. `gdn login` asks for the password and stores a session, never the password. For pipx, installing from a clone, upgrades and removal, see [Installing gdn](installation.md). For Managed Guardian Service, profiles and environment variables, see [Logging in](authentication.md).
 
 ## Output and exit codes
 

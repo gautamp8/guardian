@@ -13,7 +13,7 @@ uv tool install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirect
 gdn --version
 ```
 
-With pipx, pass the same argument: `pipx install "git+https://..."`. From a clone, run `uv tool install ./gdn` to install it, or add `gdn/bin` to `PATH` to run it in place. See [Installing gdn](../docs/gdn/installation.md) to upgrade or remove it.
+The first install fetches the whole Guardian repository, which took about 9 minutes in testing. Installing from a sparse clone takes seconds; see [Installing gdn](../docs/gdn/installation.md#install-from-a-clone). With pipx, pass the same argument: `pipx install "git+https://..."`. From a clone, run `uv tool install ./gdn` to install it, or add `gdn/bin` to `PATH` to run it in place. See [Installing gdn](../docs/gdn/installation.md) to upgrade or remove it.
 
 ## Log in
 
