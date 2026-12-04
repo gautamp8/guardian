@@ -1,0 +1,70 @@
+{
+ "statusCode": 422,
+ "message": "Error: Validation failed: Checked 10 conditions across 2 sources:",
+ "data": {
+  "type": "DOCUMENT_VALIDATOR_BLOCK_ERROR",
+  "summary": "Checked 10 conditions across 2 sources:",
+  "conditions": [
+   {
+    "label": "Project Description Schema \u00b7 endDate",
+    "hint": "got \"2032-02-28\", no match across 2 sources",
+    "matched": 0,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 startDate",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 startDate",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 vcsStandardVersion",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 projectInstance",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 startDate",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 endDate",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 projectStartDate",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 vcsStandardVersion",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   },
+   {
+    "label": "Project Description Schema \u00b7 projectInstance",
+    "hint": "Matches some sources, conflicts with other fields",
+    "matched": 1,
+    "total": 2
+   }
+  ]
+ }
+}

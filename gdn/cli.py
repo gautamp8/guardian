@@ -874,9 +874,26 @@ def cmd_policy_dry_run(args) -> Result:
     `PUT /policies/{id}/dry-run` answers 200 with `isValid: false` when it
     refuses, leaving the policy in draft. Every later dry-run call then fails
     with "Policy is not in Dry Run", several steps away from the cause.
+
+    A policy already in dry run is the state the caller asked for, so it is a
+    success that changed nothing (`"changed": false`), not an error. Guardian
+    answers that PUT with a 500 "Policy already in Dry Run", which gdn reported
+    as a server fault; every lifecycle script had to catch it (a VM0048 lifecycle script,
+    28 Nov 2026). Restarting the dry run is a separate, explicit command.
     """
     client = connect(args)
-    result = client.dry_run(args.policy_id) or {}
+    before = (client.policy(args.policy_id) or {}).get("status")
+    if before == "DRY-RUN":
+        print(f"gdn: policy {args.policy_id} is already in dry run; nothing changed "
+              "(`gdn policy restart` resets its state)", file=sys.stderr)
+        return Result({"policyId": args.policy_id, "status": before, "changed": False})
+    try:
+        result = client.dry_run(args.policy_id) or {}
+    except GuardianError as exc:
+        # another caller switched it between the read and the PUT
+        if "already in Dry Run" in str(exc):
+            return Result({"policyId": args.policy_id, "status": "DRY-RUN", "changed": False})
+        raise
     if result.get("isValid") is False:
         errors = ((result.get("errors") or {}).get("errors")) or []
         raise GuardianError(
@@ -896,7 +913,7 @@ def cmd_policy_dry_run(args) -> Result:
             hint="this happens when the policy failed to compile; check the "
             "policy-service log on the instance",
         )
-    return Result({"policyId": args.policy_id, "status": status})
+    return Result({"policyId": args.policy_id, "status": status, "changed": True})
 
 
 def cmd_policy_draft(args) -> Result:

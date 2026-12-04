@@ -38,6 +38,7 @@ from .errors import (
     EXIT_UNAVAILABLE,
     GuardianError,
     UsageError,
+    VALIDATOR_REFUSAL,
     detail_of,
     html_summary,
     looks_like_html,
@@ -66,8 +67,30 @@ PAGE_SIZE = 500
 # Reads are replayed when the edge is between restarts. Writes never are: a
 # POST that reached the application and then lost its response would be
 # repeated, and Guardian has no idempotency key to make that safe.
-def _body_hint(schema_refusal: bool, detail: str) -> str:
-    """What to do about a 400 on a write, by what Guardian actually said."""
+def _is_upload(content_type: str) -> bool:
+    """A request whose body is a file: raw bytes or multipart form data."""
+    ctype = (content_type or "").lower()
+    return ctype.startswith(BINARY) or ctype.startswith("multipart/")
+
+
+def _validator_hint(detail: str) -> str:
+    """What to do about a documentValidatorBlock refusal, by which kind it is."""
+    if "No source documents matched" in detail or "No matching source documents" in detail:
+        # 3.7.1-rc, 28 Nov 2026: a filter on a 101-character project title found
+        # nothing, because sources are looked up through the record's field
+        # cache (DOCUMENT_CACHE_FIELD_LIMIT, common/src/models/base-entity.ts).
+        return ("no source document passed the validator's filters. Guardian finds "
+                "sources through a field cache that keeps only fields some block "
+                "registers, and text only under 100 characters, so a filter on a long "
+                "title never matches: filter on a short field, or drop the filter")
+    return ("a source validation passes when ONE source document satisfies every "
+            "condition. Fix the conditions that matched no source (listed first); "
+            "'matched 1 of 2' means that source passed this condition and failed "
+            "another. A validator inside the request block runs before anything is saved")
+
+
+def _body_hint(schema_refusal: bool, detail: str, upload: bool = False) -> str:
+    """What to do about a 422 on a write, by what Guardian actually said."""
     if schema_refusal:
         return ("fix the fields listed above; `gdn schema sample` prints a "
                 "document the block accepts")
@@ -77,8 +100,15 @@ def _body_hint(schema_refusal: bool, detail: str) -> str:
         # upload hint sends you somewhere unrelated.
         return ('an approve/reject button takes {"documentId": "<id>"}, not the '
                 'grid row itself; take the id from `gdn block show <policyId> <gridTag>`')
-    return ("on an upload route this usually means the body was sent as "
-            "multipart form data; Guardian wants the raw bytes")
+    if upload:
+        return ("on an upload route this usually means the body was sent as "
+                "multipart form data; Guardian wants the raw bytes")
+    # A JSON body to a block or a form. The encoding hint used to be given here
+    # too, and sent the reader of a validator refusal to look at multipart
+    # (VM0048, 28 Nov 2026).
+    return ("the message above is Guardian's reason; the body itself was "
+            "delivered. `gdn block show <policyId> <tag>` shows what the block "
+            "holds and expects")
 
 
 RETRY_STATUSES = (502, 503, 504)
@@ -393,7 +423,7 @@ class Transport:
                     method, path, body, raw, content_type, auth, params, timeout, _retried=True
                 )
         if status >= 400:
-            raise self.error(status, headers, payload, parsed, path)
+            raise self.error(status, headers, payload, parsed, path, ctype)
         return parsed
 
     def download(
@@ -519,8 +549,13 @@ class Transport:
 
     # ---- errors -----------------------------------------------------------
 
-    def error(self, status: int, headers: Any, payload: bytes, parsed: Any, path: str) -> GuardianError:
-        """Turn a failed response into something worth reading."""
+    def error(self, status: int, headers: Any, payload: bytes, parsed: Any, path: str,
+              content_type: str = "") -> GuardianError:
+        """Turn a failed response into something worth reading.
+
+        `content_type` is what the request carried; it tells an upload's refusal
+        from a JSON body's, which need different advice.
+        """
         if looks_like_html(payload):
             return GuardianError(
                 f"HTTP {status} on {path}: the server returned an HTML page "
@@ -583,14 +618,11 @@ class Transport:
                     hint="the instance may be running a Guardian version without "
                     "this route; `gdn about` reports which one",
                 )
-            return GuardianError(
-                f"not found on {path}: {detail}",
-                status,
-                parsed,
-                hint="the route exists and answered — the object it names does not. "
-                "For an IPFS file this usually means the instance cannot read the "
-                "CID back, even when a public gateway serves it",
-            )
+            hint = "the route exists and answered — the object it names does not"
+            if "ipfs" in path.lower():
+                hint += (". For an IPFS file this usually means the instance cannot read "
+                         "the CID back, even when a public gateway serves it")
+            return GuardianError(f"not found on {path}: {detail}", status, parsed, hint=hint)
 
         if status == 413:
             return GuardianError(
@@ -628,11 +660,19 @@ class Transport:
                     "the workflow has not reached it. `gdn user list <policyId>` shows who "
                     "is active; `gdn block show <policyId> \"Choose Role\"` lists the roles",
                 )
+            if detail.startswith(VALIDATOR_REFUSAL):
+                return GuardianError(
+                    f"{VALIDATOR_REFUSAL} ({path}): "
+                    + detail[len(VALIDATOR_REFUSAL):].lstrip(": "),
+                    status,
+                    parsed,
+                    hint=_validator_hint(detail),
+                )
             return GuardianError(
                 f"the request body was rejected ({path})" + (f": {detail}" if detail else ""),
                 status,
                 parsed,
-                hint=_body_hint(schema_refusal, detail),
+                hint=_body_hint(schema_refusal, detail, _is_upload(content_type)),
             )
 
         if status in RETRY_STATUSES:

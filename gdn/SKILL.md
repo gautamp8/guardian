@@ -129,7 +129,8 @@ Dry run executes the policy without writing to Hedera, so no operator account
 or token is consumed. This is the correct mode for testing.
 
 ```bash
-gdn policy dry-run <policyId>         # exits 1 and lists errors if it refuses
+gdn policy dry-run <policyId>         # exits 1 and lists errors if it refuses;
+                                      # already in dry run: exit 0, "changed": false
 gdn user create <policyId>            # a virtual user
 gdn user login <policyId> <did>
 gdn user role <policyId> "Project Proponent"
@@ -212,6 +213,14 @@ succeeding.
 
 **Lists are paginated and the body does not say so.** `gdn` reads to the end;
 `curl` does not. One hosted instance holds 9,978 schemas behind a 100-row page.
+
+**Exit 1 "the block's document validator refused the document"** — a
+`documentValidatorBlock` (for example a monitoring report checked against its
+project description) refused it before anything was saved. `gdn` lists each
+failing condition, the ones that matched no source document first; fix those.
+"No source documents matched filter(s)" means the lookup found nothing:
+Guardian looks sources up through a field cache that keeps text only under 100
+characters, so a filter on a long title never matches.
 
 **File uploads are raw bodies typed `binary/octet-stream`**, except
 `gdn artifact upload` and `gdn test add`, which are genuine multipart. Getting

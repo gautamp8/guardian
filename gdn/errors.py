@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Exit codes. A caller must be able to branch without reading the message.
 EXIT_OK = 0
@@ -113,6 +113,10 @@ def schema_validation_detail(text: str) -> str:
             break
         except ValueError:
             continue
+    return _schema_report_detail(report)
+
+
+def _schema_report_detail(report: Any) -> str:
     if not isinstance(report, dict) or report.get("type") != "JSON_SCHEMA_VALIDATION_ERROR":
         return ""
     details = report.get("details")
@@ -138,12 +142,63 @@ def schema_validation_detail(text: str) -> str:
     return head + "\n" + "\n".join("    - " + line for line in unique)
 
 
+VALIDATOR_REFUSAL = "the block's document validator refused the document"
+
+
+def validator_refusal_detail(data: Any) -> str:
+    """Render a documentValidatorBlock refusal as one line per failing condition.
+
+    Guardian 3.7.1 answers it as `{"statusCode": 422, "message": "Error:
+    Validation failed: Checked 10 conditions across 2 sources:", "data":
+    {"type": "DOCUMENT_VALIDATOR_BLOCK_ERROR", "summary": ..., "conditions":
+    [{"label", "hint", "matched", "total"}]}}` (block-error.interface.ts). The
+    message ends in a colon because the list it introduces is in `data`; printing
+    only the message, as gdn did, left the caller with the count and none of the
+    conditions (VM0048, 28 Nov 2026). The summary's "Checked N" counts the
+    conditions that FAILED, not all of them.
+
+    A source validation passes when one source document satisfies every
+    condition. A condition that matched no source is the one to fix, so those
+    come first; "matched 1 of 2" means that source passed this condition and
+    failed another. Guardian's labels drop the path ("startDate" can be three
+    different fields), so repeated identical lines are counted, not hidden.
+    """
+    if not isinstance(data, dict) or data.get("type") != "DOCUMENT_VALIDATOR_BLOCK_ERROR":
+        return ""
+    summary = " ".join(str(data.get("summary") or "").split()).rstrip(":")
+    conditions = [c for c in (data.get("conditions") or []) if isinstance(c, dict)]
+    if not conditions:
+        # "No source documents matched filter(s): ..." -- the reason is the summary
+        return f"{VALIDATOR_REFUSAL}: {summary or 'no reason given'}"
+    total = max((c.get("total") or 0) for c in conditions)
+    head = (f"{VALIDATOR_REFUSAL}: {len(conditions)} condition"
+            f"{'s' if len(conditions) != 1 else ''} failed across {total} source document"
+            f"{'s' if total != 1 else ''}")
+    counts: Dict[str, int] = {}
+    order: List[Tuple[int, int, str]] = []
+    for i, c in enumerate(conditions):
+        label = c.get("label") or "condition"
+        hint = c.get("hint") or "failed"
+        matched, of = c.get("matched"), c.get("total")
+        line = f"{label}: {hint}"
+        if isinstance(matched, int) and isinstance(of, int):
+            line += f" (matched {matched} of {of})"
+        if line not in counts:
+            order.append((matched if isinstance(matched, int) else 0, i, line))
+        counts[line] = counts.get(line, 0) + 1
+    order.sort(key=lambda t: (t[0], t[1]))
+    lines = [line + (f" x{counts[line]}" if counts[line] > 1 else "") for _, _, line in order]
+    return head + "\n" + "\n".join("    - " + line for line in lines)
+
+
 def detail_of(parsed: Any) -> str:
     """Pull the human part out of whatever the server sent.
 
     Guardian answers with `{"message": "..."}`, NestJS validation answers with
     `{"message": ["a", "b"]}`, and the worker answers with
     `{"error": {"message": "..."}}`. All three reach a caller as one string.
+    A block refusal carries its structured reason in `data` beside the message;
+    that reason wins over the message, which only introduces it.
     """
     if parsed is None:
         return ""
@@ -153,6 +208,11 @@ def detail_of(parsed: Any) -> str:
         return "; ".join(str(x) for x in parsed)[:400]
     if not isinstance(parsed, dict):
         return str(parsed)[:400]
+
+    data = parsed.get("data")
+    structured = validator_refusal_detail(data) or _schema_report_detail(data)
+    if structured:
+        return structured
 
     message = parsed.get("message")
     if isinstance(message, list):

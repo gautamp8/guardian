@@ -219,6 +219,9 @@ def read_checks(policy_id: str, schema_id: str, dry_run_id: str, draft_id: str) 
     if dry_run_id:
         checks += [
             Check("block map", ["block", "map", dry_run_id], 0, nonempty),
+            # read-only: gdn sees DRY-RUN and sends nothing
+            Check("policy dry-run (already, no-op)", ["policy", "dry-run", dry_run_id], 0,
+                  both(equals("status", "DRY-RUN"), equals("changed", False))),
             Check("block tree", ["block", "tree", dry_run_id], 0, has("blockType")),
             Check("policy navigation", ["policy", "navigation", dry_run_id], 0),
             Check("policy groups", ["policy", "groups", dry_run_id], 0),
@@ -347,7 +350,11 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
             json.dump(minimal_policy(), handle, indent=2)
         runner.run(Check("policy validate (minimal)", ["policy", "validate", config_path], 0, equals("isValid", True)))
         runner.run(Check("policy update", ["policy", "update", policy_id, config_path], 0, nonempty))
-        runner.run(Check("policy dry-run (valid)", ["policy", "dry-run", policy_id], 0, equals("status", "DRY-RUN")))
+        runner.run(Check("policy dry-run (valid)", ["policy", "dry-run", policy_id], 0,
+                         both(equals("status", "DRY-RUN"), equals("changed", True))))
+        # Guardian answers a second switch with a 500; gdn treats the state asked for as reached
+        runner.run(Check("policy dry-run (already in dry run)", ["policy", "dry-run", policy_id], 0,
+                         both(equals("status", "DRY-RUN"), equals("changed", False))))
         runner.run(Check("block map (own policy)", ["block", "map", policy_id], 0, nonempty))
         runner.run(Check("policy draft (back)", ["policy", "draft", policy_id], 0, equals("status", "DRAFT")))
 
