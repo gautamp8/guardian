@@ -446,7 +446,8 @@ def cmd_schema_preview(args) -> Result:
             0,
             preview,
             hint="the workbook's header block is the usual cause: it needs the "
-            "schema name, description and type above the ten field columns",
+            "schema name, description and type above the table of fields "
+            "(compare a sheet from `gdn schema template`)",
         )
     # Guardian answers 200 for a workbook it found errors in, and lists them
     # beside the schemas. A preview exists to gate the import, so an error
