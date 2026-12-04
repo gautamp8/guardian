@@ -154,7 +154,7 @@ gdn schema sample <schema_id> [--fill-blanks FILE] [--subtree SUBTREE] [--bundle
 
 ### gdn schema preview
 
-Validate a workbook without importing.
+Validate a workbook without importing; exits 1 when it has errors.
 
 ```
 gdn schema preview <file>

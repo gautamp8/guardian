@@ -10,6 +10,7 @@ driven through `main()` exactly as a shell would. HTTP goes to a fake opener.
                  and one is chosen with --user-id; the password never reaches the disk
   profiles       named profiles, `gdn use`, `gdn logout`
   payload keys   the local preflight reports ragged rows, and regressions only with --reference
+  schema preview a workbook with errors exits 1, one with only warnings exits 0
 
 Run: python3 gdn/tests/test_cli.py, or pytest gdn/tests
 """
@@ -266,6 +267,27 @@ def test_selftest_checks_the_session_of_the_profile_in_use():
     assert selftest.session_usable("mgs")(listing) == ""
     assert "expired" in selftest.session_usable("default")(listing)
     assert selftest.session_usable("env-only")(listing) == "", "nothing stored, nothing to judge"
+
+
+def test_schema_preview_fails_on_errors_but_not_on_warnings():
+    """Guardian answers 200 for a workbook with errors; the preview must still gate the import."""
+    schemas = [{"iri": "#a", "name": "Project"}]
+    warning = {"type": "warning", "text": "a column is unused", "worksheet": "Project", "row": 3}
+    error = {"type": "error", "text": "Enum field is missing a value in the Parameter column.",
+             "worksheet": "Project", "row": 5}
+    with tempfile.TemporaryDirectory() as tmp:
+        workbook = os.path.join(tmp, "schemas.xlsx")
+        with open(workbook, "wb") as fh:
+            fh.write(b"PK not really a workbook")
+        session = {"GUARDIAN_URL": URL, "GUARDIAN_USERNAME": "sr", "GUARDIAN_TOKEN": "t"}
+        with isolated(session), fake_http([(200, {"schemas": schemas, "errors": [warning]}, {})]):
+            code, out, err = run_main(["schema", "preview", workbook])
+            assert code == 0 and json.loads(out)["errors"] == [warning], (code, err)
+        with isolated(session), fake_http([(200, {"schemas": schemas, "errors": [warning, error]}, {})]):
+            code, out, err = run_main(["schema", "preview", workbook])
+            assert code == 1, (code, err)
+            assert json.loads(out)["errors"] == [warning, error], "the whole preview is still printed"
+            assert "1 error(s)" in err and "sheet 'Project', row 5" in err, err
 
 
 def test_table_output_for_a_flat_map_is_two_columns():

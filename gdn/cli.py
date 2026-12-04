@@ -448,6 +448,21 @@ def cmd_schema_preview(args) -> Result:
             hint="the workbook's header block is the usual cause: it needs the "
             "schema name, description and type above the ten field columns",
         )
+    # Guardian answers 200 for a workbook it found errors in, and lists them
+    # beside the schemas. A preview exists to gate the import, so an error
+    # (not a warning) fails the command the way `policy validate` does.
+    errors = [e for e in ((preview or {}).get("errors") or []) if isinstance(preview, dict)
+              and isinstance(e, dict) and (e.get("type") or "error") == "error"]
+    if errors:
+        first = errors[0]
+        where = "the workbook"
+        if first.get("worksheet"):
+            where = f"sheet {first['worksheet']!r}" + (f", row {first['row']}" if first.get("row") else "")
+        print(f"gdn: {args.file} has {len(errors)} error(s). The first, in {where}: "
+              f"{first.get('text') or first.get('message')}", file=sys.stderr)
+        print("  → every error is listed under `errors` in the output; fix them before `gdn schema import`",
+              file=sys.stderr)
+        return Result(preview, EXIT_FAILED)
     return Result(preview)
 
 
@@ -2112,7 +2127,7 @@ def build_parser() -> argparse.ArgumentParser:
                       p.add_argument("--bundle", help="read the schema from a .policy file or unzipped bundle, offline"),
                       p.add_argument("--out", help="write the filled document here and report what changed")),
            cmd_schema_sample)
-    schema("preview", "validate a workbook without importing",
+    schema("preview", "validate a workbook without importing; exits 1 when it has errors",
            lambda p: p.add_argument("file", help="schema import workbook (.xlsx)"), cmd_schema_preview)
     schema("import", "import a workbook into a policy topic",
            lambda p: (p.add_argument("file", help="schema import workbook (.xlsx)"), topic_args(p),
