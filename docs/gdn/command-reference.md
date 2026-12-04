@@ -586,7 +586,7 @@ gdn block send <policy_id> <tag> <file>
 
 * `<policy_id>`: policy id: 24 hexadecimal characters, from `gdn policy list`
 * `<tag>`: block tag, from `gdn block map`
-* `<file>`: JSON document
+* `<file>`: the request body, as a JSON file. A form block (requestVcDocumentBlock) takes {"document": {...}, "ref": null}
 
 ### gdn block history
 

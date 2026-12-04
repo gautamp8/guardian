@@ -2243,7 +2243,9 @@ def build_parser() -> argparse.ArgumentParser:
     block("show", "resolve a block by tag and read its state",
           lambda p: (policy_arg(p), tag_arg(p)), cmd_block_show)
     block("send", "submit a document to a block by tag",
-          lambda p: (policy_arg(p), tag_arg(p), p.add_argument("file", help="JSON document")),
+          lambda p: (policy_arg(p), tag_arg(p),
+                     p.add_argument("file", help='the request body, as a JSON file. A form block '
+                                                 '(requestVcDocumentBlock) takes {"document": {...}, "ref": null}')),
           cmd_block_send)
     block("history", "what a block has seen during the dry run",
           lambda p: (policy_arg(p), tag_arg(p)), cmd_block_history)
