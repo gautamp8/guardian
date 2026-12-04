@@ -1591,12 +1591,29 @@ def _sortable(value: Any) -> Tuple[str, str]:
 
 
 def _key_shape(payload: Any) -> Dict[Tuple[str, str], str]:
+    """For every keyed sibling array, whether it spans its group's keys ("full") or not.
+
+    Built from every keyed group, not only the ragged ones. Reading it off the
+    findings alone left a reference whose arrays all line up with no shape at
+    all, so every shortfall in the payload passed as "no regressions".
+    """
     shape: Dict[Tuple[str, str], str] = {}
-    for finding in _key_parity(payload):
-        for name in finding["agree"]:
-            shape[(name, finding["key"])] = "full"
-        for name in finding["short"]:
-            shape[(name, finding["key"])] = "short"
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, holders in _keyed_arrays(node).items():
+                if len(holders) < 2:
+                    continue
+                union = set().union(*(set(v) for v in holders.values()))
+                for name, values in holders.items():
+                    shape[(name, key)] = "full" if set(values) == union else "short"
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+
+    walk(payload)
     return shape
 
 
