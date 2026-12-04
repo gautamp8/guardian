@@ -1603,11 +1603,23 @@ def cmd_policy_lifecycle(args) -> Result:
     KINDS = {
         "requestVcDocumentBlock": "form",
         "buttonBlockAddon": "button",
+        "buttonBlock": "button",
         "interfaceActionBlock": "action",
         "mintDocumentBlock": "mint",
         "tokenActionBlock": "token",
         "reportBlock": "trust chain",
         "interfaceDocumentsSourceBlock": "grid",
+        # A policy fed by machines has steps no human performs, and leaving them
+        # out makes the derived run look complete when the entire data path is
+        # missing. MECD v2.0 registers metered cooking devices and then receives
+        # their readings as signed VCs: `externalDataBlock` is where every
+        # measurement enters, and it appeared in none of the 40 steps this
+        # command used to report. Someone driving the run off this checklist
+        # would submit every form, mint nothing, and have no idea why.
+        "externalDataBlock": "EXTERNAL",
+        "aggregateDocumentBlock": "aggregate",
+        "timerBlock": "timer",
+        "revocationBlock": "revoke",
     }
 
     # Deliberately no schema-name lookup: on a large policy that is a paged fetch of
@@ -1636,6 +1648,28 @@ def cmd_policy_lifecycle(args) -> Result:
                     step["label"] = node["name"]
                 if node.get("schema"):
                     step["schema"] = node["schema"]
+                # An external step is the only one whose "user" is a script, so
+                # report what that script has to send. Without the policy tag and
+                # the block tag the endpoint cannot be addressed at all, and both
+                # live in the policy rather than anywhere a caller would guess.
+                if kind == "EXTERNAL":
+                    step["post_to"] = "POST /external"
+                    step["body"] = {
+                        "policyTag": config.get("policyTag"),
+                        "ref": "<owner DID of the document to attach to>",
+                        "owner": "<installer DID>",
+                        "document": "<signed VC whose credentialSubject matches `schema`>",
+                    }
+                    step["note"] = ("Documents enter here without a UI. Nothing in the "
+                                    "policy blocks a run that never posts one, so a "
+                                    "lifecycle driven only through the forms mints "
+                                    "against no measurements.")
+                if kind == "timer":
+                    step["period"] = node.get("period")
+                    step["periodMask"] = node.get("periodMask")
+                    step["periodInterval"] = node.get("periodInterval")
+                    step["startDate"] = node.get("startDate")
+                    step["endDate"] = node.get("endDate")
                 steps.append(step)
         for value in node.values():
             if isinstance(value, list):
@@ -1652,15 +1686,20 @@ def cmd_policy_lifecycle(args) -> Result:
     steps.sort(key=lambda s: (order.get(s["role"], 99), s["step"] != "form"))
 
     assigns = [s for s in steps if s["step"] == "ASSIGN"]
+    external = [s for s in steps if s["step"] == "EXTERNAL"]
     return Result({
         "policyId": args.policy_id,
         "roles": roles,
         "steps": steps,
         "assignments_required": len(assigns),
+        "external_sources": len(external),
         "note": "Every ASSIGN is a required step. Missing one leaves the next role's "
                 "grid empty with no error anywhere; on VM0048 assigning after the "
                 "registry has approved the document does not take effect either. "
-                "Do each assign as soon as the document is created.",
+                "Do each assign as soon as the document is created."
+                + (" This policy also takes documents from outside the UI: see the "
+                   "EXTERNAL step(s). A run that drives only the forms never exercises "
+                   "that path." if external else ""),
     })
 
 
