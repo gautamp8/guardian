@@ -261,7 +261,7 @@ gdn policy import <file> [--tool OLD=NEW]...
 ```
 
 * `<file>`: a .policy bundle, or a policy workbook (.xlsx)
-* `--tool OLD=NEW`: remap a tool the bundle references to one published here, by Hedera message id (repeatable); repeatable
+* `--tool OLD=NEW`: remap a tool the bundle references to one published here, by Hedera message id (repeatable)
 
 ### gdn policy import-message
 
@@ -633,7 +633,7 @@ gdn savepoint create <policy_id> --name NAME [--path PATH]...
 
 * `<policy_id>`: policy id: 24 hexadecimal characters, from `gdn policy list`
 * `--name NAME`: savepoint name; required
-* `--path PATH`: position in the savepoint branch tree (repeatable); repeatable
+* `--path PATH`: position in the savepoint branch tree (repeatable)
 
 ### gdn savepoint restore
 
@@ -1055,7 +1055,7 @@ gdn raw <method> <path> [--data DATA] [--param PARAM]...
 * `<method>`: HTTP method, e.g. GET, POST, PUT or DELETE
 * `<path>`: path under /api/v1, e.g. /policies
 * `--data DATA`: JSON body, inline or a file path
-* `--param PARAM`: query parameter, key=value (repeatable); repeatable
+* `--param PARAM`: query parameter, key=value (repeatable)
 
 ### gdn selftest
 

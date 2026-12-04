@@ -108,7 +108,7 @@ def _argument_line(action: argparse.Action) -> str:
         notes.append("one of " + ", ".join(str(c) for c in action.choices))
     if action.option_strings and action.required:
         notes.append("required")
-    if isinstance(action, argparse._AppendAction):
+    if isinstance(action, argparse._AppendAction) and "repeatable" not in (action.help or ""):
         notes.append("repeatable")
     default = action.default
     if default not in (None, False, argparse.SUPPRESS) and action.nargs != 0:
