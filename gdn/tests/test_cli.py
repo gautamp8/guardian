@@ -257,6 +257,17 @@ def test_payload_keys_reports_ragged_rows_locally():
         assert opener.requests == []
 
 
+def test_selftest_checks_the_session_of_the_profile_in_use():
+    """`gdn --profile mgs selftest` judges mgs, not whichever profile is current."""
+    from gdn import selftest
+
+    listing = {"current": "default", "profiles": {"default": {"session": "expired"},
+                                                  "mgs": {"session": "refreshable"}}}
+    assert selftest.session_usable("mgs")(listing) == ""
+    assert "expired" in selftest.session_usable("default")(listing)
+    assert selftest.session_usable("env-only")(listing) == "", "nothing stored, nothing to judge"
+
+
 def test_table_output_for_a_flat_map_is_two_columns():
     rows = cli._rows({"a": "1", "b": "2", "c": "3", "d": "4"})
     assert rows[0] == {"name": "a", "value": "1"} and len(rows) == 4
