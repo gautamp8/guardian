@@ -1,104 +1,90 @@
-# gdn — Guardian from the command line
+# gdn: Guardian from the command line
 
-`gdn` drives a Guardian instance over its REST API. Every operation the policy
-editor performs has a command, so digitizing a methodology, running it in dry
-run, and checking the result can all be scripted.
+`gdn` is a command-line client for a running Guardian instance. It logs in once, keeps the session, and calls Guardian's REST API for you. From a terminal or a script, you can list and import schemas, import and validate policies, put a policy into dry run, submit documents to workflow blocks by tag, record and replay a test, and read what a dry run produced. This lets you digitise and test a methodology without using the policy editor.
 
-It is written for two callers: an operator who wants a shell instead of a
-browser, and a coding agent that needs machine-readable output and exit codes
-it can branch on.
+It serves two kinds of user: people who would rather work in a shell than click through the browser, and coding agents that need output they can parse and exit codes they can act on. Both get the same commands.
 
-{% hint style="info" %}
-Not to be confused with [Guardian CLI](../guardian-cli/GuardianCli.md), which
-manages a Guardian **deployment** — cloning the repository, starting
-containers. `gdn` talks to a **running** instance over HTTP.
-{% endhint %}
+gdn works with a self-hosted Guardian instance, where you log in with a username, and with Managed Guardian Service at `https://guardianservice.app`, where you log in with an email. It has been used with Guardian 3.7 and 3.8.
 
-## Install
+## How gdn differs from Guardian CLI
 
-There is no packaging step and no third-party dependency. Put `gdn/bin` on
-`PATH`:
+The repository already has a [Guardian CLI](../developer-tools-and-resources/guardian-cli.md) in `guardian-cli/`. The two tools do different jobs and can be used side by side.
 
-```bash
-export PATH="$(pwd)/gdn/bin:$PATH"
-gdn --version
-```
+| | Guardian CLI | gdn |
+|---|---|---|
+| What it works on | A Guardian deployment: the source checkout, its build, and the Docker or PM2 processes | A Guardian instance that is already running, whoever runs it |
+| Typical commands | `create`, `use`, `build`, `start`, `stop`, `destroy`, `publish-policies`, `deploy-contract`, `create-topic` | `login`, `schema import`, `policy import`, `policy dry-run`, `block send`, `test start` |
+| What it talks to | The repository, Docker or PM2, Hedera directly for contracts and topics, and Guardian's API to publish a folder of policies | Guardian's REST API only |
+| Language and install | TypeScript, built and linked with npm | Python 3.8 or later, standard library only, installed with uv or pipx |
 
-Python 3.9 or later.
+Use Guardian CLI to set up and operate the platform. Use gdn to author and test policies on an instance that is already running.
 
-## First run
+## Quick start
+
+Install gdn with uv, log in to a self-hosted Guardian instance, check who is logged in, and list policies:
 
 ```bash
-gdn login --url https://guardian.example.org --username sr --password -
+uv tool install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirectory=gdn"
+gdn login --url https://guardian.example.org --username <username>
 gdn whoami
 gdn policy list --table
 ```
 
-`--password -` reads from `GUARDIAN_PASSWORD` if it is set, and otherwise
-prompts. A password passed as a literal argument lands in the shell history and
-the process table, so `gdn` will not read one from a non-interactive shell
-without `GUARDIAN_PASSWORD`.
+`gdn login` asks for the password and stores a session, never the password. For pipx, installing from a clone, upgrades and removal, see [Installing gdn](installation.md). For Managed Guardian Service, profiles and environment variables, see [Logging in](authentication.md).
 
-See [Authentication](authentication.md) for hosted instances, which use a
-different login route.
+## Output and exit codes
 
-## Output contract
-
-JSON on stdout, diagnostics on stderr, meaning in the exit code. Parse the
-JSON; do not scrape the table.
+By default, every command prints JSON on stdout and sends diagnostics to stderr. The outcome is in the exit code, so a script never has to read the message to know what happened.
 
 ```bash
 gdn policy list | jq -r '.[] | select(.status=="DRY-RUN") | .id'
 ```
 
-| Exit | Meaning |
+`--table` prints a summary for people instead of JSON. The shared flags `--profile`, `--url`, `--table` and `--timeout` can go before or after the command name.
+
+| Exit code | Meaning |
 |---|---|
-| 0 | success |
-| 1 | the operation failed, or the server refused it |
-| 2 | the caller made a mistake, or is not authenticated |
-| 3 | the instance could not be reached |
+| 0 | Success |
+| 1 | The operation failed, or the server refused it |
+| 2 | The caller made a mistake, or is not authenticated |
+| 3 | The instance could not be reached |
 
-Exit 1 and exit 2 are worth separating: 2 means changing the command will help,
-1 means it will not.
+Exit codes 1 and 2 are separated so a caller knows how to respond: exit 2 means a different command or a fresh login will help, while exit 1 means repeating the same command will not.
 
-Errors carry the next action on a second line:
+Every error prints what to try next on a second line:
 
 ```
-$ gdn block map 6a683d29c5862acf0cfa44c2
+$ gdn block map 65f0c0ffee0000000000abcd
 gdn: the tag map needs a running policy, and this one is DRAFT
   → put it into dry run first with `gdn policy dry-run <policyId>`, or publish
     it. Guardian serves these routes from the running instance, and a draft has
     none
 ```
 
-`--table` prints a human summary instead of JSON. Shared flags — `--profile`,
-`--url`, `--table`, `--timeout` — work before or after the subcommand.
+## Commands
 
-## What is covered
+gdn has 94 commands. `gdn --help` lists the groups, `gdn <group> --help` lists the commands in a group, and the [command reference](command-reference.md) documents every command with its arguments.
 
-88 commands across these groups. Full list in the
-[command reference](command-reference.md).
-
-| Group | What it does |
+| Group | What it covers |
 |---|---|
-| session | `login` `logout` `whoami` `profiles` `use` `about` `ping` |
-| `schema` | list, inspect, generate a sample document, preview and import workbooks, export, publish |
-| `policy` | the whole lifecycle: create, import, validate, dry run, publish, discontinue, delete |
-| `block` | the block type catalogue, a policy's block tree, tag lookup, document submission, external MRV |
-| `user` | dry run virtual users and their roles |
-| `savepoint` | freeze and rewind dry run state |
-| `record` | record a dry run session and replay it |
-| `test` | attach a recording as a test and gate on its result |
-| `tool` `module` | methodology tools and policy modules |
-| `artifact` `token` `trustchain` | attachments, tokens, issued credentials |
-| `task` | poll an asynchronous operation |
-| `raw` | any endpoint not covered above |
-| `selftest` | exercise the command surface against a live instance |
+| session | `login`, `logout`, `whoami`, `profiles`, `use`, `about`, `ping` |
+| `schema` | List and inspect schemas, generate a sample document, preview and import a workbook, and export or publish schemas |
+| `policy` | The whole lifecycle: create, import, validate, dry run, publish, discontinue, delete, and read what a dry run produced |
+| `block` | The catalogue of block types, a policy's block tree, the tag map, submitting documents and external data |
+| `user` | Dry run virtual users and their roles |
+| `savepoint` | Save and restore dry run state |
+| `record`, `test` | Record a dry run session, replay it and keep it as a test |
+| `tool`, `module` | Methodology tools and policy modules |
+| `artifact`, `token`, `trustchain` | Attached files, tokens and issued credentials |
+| `payload` | Compare a payload's keys with one known to work |
+| `task`, `raw`, `selftest` | Follow an asynchronous task, call any other route and test gdn against an instance |
 
-## Further reading
+## Pages in this section
 
-* [Authentication](authentication.md) — profiles, hosted instances, agents and CI
-* [Command reference](command-reference.md) — every command and its arguments
-* [Guardian behaviours worth knowing](guardian-behaviours.md) — the API quirks
-  that cost an afternoon when you meet them by surprise
-* [Testing](testing.md) — the built-in harness
+* [Installing gdn](installation.md): requirements, installation, upgrades and removal
+* [Logging in](authentication.md): self-hosted and Managed Guardian Service logins, profiles, sessions and environment variables
+* [A first session](first-session.md): from an empty terminal to submitting a document in dry run
+* [Command reference](command-reference.md): every command and its arguments, generated from the code
+* [Guardian behaviours worth knowing](guardian-behaviours.md): API behaviours gdn handles for you, and what they mean if you call the API yourself
+* [Troubleshooting](troubleshooting.md): common errors and what to do about each
+* [Testing gdn](testing.md): offline tests and the live self-test

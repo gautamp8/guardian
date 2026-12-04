@@ -1,19 +1,12 @@
 # Guardian behaviours worth knowing
 
-Everything here was found against a live instance and is handled by `gdn`. It
-is written down because it matters when reaching for `curl`, when reading a
-response by hand, or when a command fails and the reason is not where you would
-look for it.
+Each behaviour below was observed against a live Guardian instance, and `gdn` handles all of them. They still matter when you call the API directly with `curl`, inspect a response by hand, or trace a failure whose cause is not obvious.
 
-## Guardian does not answer for an identifier it does not hold
+## Malformed or deleted ids hang without a response
 
-`GET /policies/<id>` for an id that is malformed, or well-formed but deleted,
-returns nothing at all. Not 400, not 404 — the connection stays open until the
-client gives up. The instance log shows `Block Timeout` some time later.
+Calling `GET /policies/<id>` with a malformed id, or with a well-formed id that has been deleted, returns no response at all. Instead of returning 400 or 404, Guardian leaves the connection open until the client gives up. The instance log records `Block Timeout` later.
 
-`gdn` handles this from both ends. Every request carries a deadline (60
-seconds, 600 for imports and exports), and an identifier that is not 24
-hexadecimal characters is rejected before anything is sent:
+`gdn` guards against this on the client side. Every request carries a deadline (60 seconds, or 600 for imports and exports), and an identifier that is not 24 hexadecimal characters is rejected before anything is sent:
 
 ```
 $ gdn policy show not-an-objectid
@@ -22,72 +15,54 @@ gdn: 'not-an-objectid' is not a policy id
     ids, so this would have hung until the timeout
 ```
 
-A well-formed id that no longer exists still costs the full deadline, and the
-timeout message says so rather than blaming the network.
+A well-formed id that no longer exists still waits through the full deadline, and the timeout message says so rather than blaming the network.
 
-## Many routes need a running policy, not a stored one
+## Policy instance routes require a running policy
 
-Block state, the block tree, navigation, role groups, documents, virtual users,
-savepoints and recording are served by the **running policy instance**. A draft
-has no instance, so these routes answer `500 Policy does not exist` — or, for
-the block tree and navigation, do not answer at all.
+Block state, the block tree, navigation, role groups, documents, virtual users, savepoints and recording are served by the **running policy instance**. A draft policy has no running instance, so these routes return `500 Policy does not exist`, except the block tree and navigation routes, which do not respond at all.
 
-`gdn` reads the policy status first and refuses, rather than spending the
-deadline finding out:
+`gdn` reads the policy status first and stops immediately rather than waiting through the request deadline:
 
 ```
 $ gdn block map <draftPolicyId>
 gdn: the tag map needs a running policy, and this one is DRAFT
-  → put it into dry run first with `gdn policy dry-run <policyId>`
+  → put it into dry run first with `gdn policy dry-run <policyId>`, or publish
+    it. Guardian serves these routes from the running instance, and a draft has
+    none
 ```
 
-Affected: `block map`, `block tree`, `block show`, `block send`,
-`block history`, `block external`, `policy navigation`, `policy groups`,
-`policy documents`, `policy artifacts`, `policy transactions`,
-`policy restart`, `user *`, `savepoint *`, `record *`.
+Affected commands: `block map`, `block tree`, `block show`, `block send`, `block history`, `block external`, `policy navigation`, `policy groups`, `policy documents`, `policy artifacts`, `policy transactions`, `policy restart`, `user *`, `savepoint *`, `record *`.
 
-## Validation reports its verdict one level down
+## Policy validation nests `isValid` under `results`
 
-`POST /policies/validate` answers:
+`POST /policies/validate` returns:
 
 ```json
 { "results": { "isValid": false, "errors": [...], "blocks": [...] }, "policy": {...} }
 ```
 
-There is no top-level `isValid`. Reading one and defaulting to `true` when it
-is absent means every policy validates, including the ones the same response
-lists errors for. `gdn policy validate` reads `results.isValid` and exits 1
-when it is false.
+There is no top-level `isValid` field. A client that checks for a top-level `isValid` and defaults to `true` when it is absent treats every policy as valid, even when the same response lists errors. `gdn policy validate` reads `results.isValid` and exits 1 when it is false.
 
-## Dry run refuses without saying so in the status code
+## Dry run returns HTTP 200 even when validation fails
 
-`PUT /policies/{id}/dry-run` returns **HTTP 200** on an invalid policy, with
-`isValid: false` and the errors in the body, and leaves the policy in draft.
-Every subsequent dry-run call then fails with `Policy is not in Dry Run`,
-several steps away from the cause.
+When a policy is invalid, `PUT /policies/{id}/dry-run` still returns **HTTP 200** with `isValid: false` and the validation errors in the body, leaving the policy in draft. Every subsequent dry-run call then fails with `Policy is not in Dry Run`, several steps away from the original cause.
 
-`gdn policy dry-run` reads `isValid`, then re-reads the policy to confirm it
-reached `DRY-RUN`, and exits 1 with the validation errors otherwise.
+`gdn policy dry-run` checks `isValid`, then re-reads the policy to confirm it reached `DRY-RUN`. Otherwise, it exits 1 with the validation errors.
 
-## Publishing refuses the same way dry run does
+## Publishing completes its task even when validation fails
 
-`PUT /policies/push/{id}/publish` runs an asynchronous task that **completes
-successfully** with `isValid: false` when the policy fails validation, leaving
-it in draft and writing nothing to Hedera. The task did not fail; the publish
-did. Verified on testnet: an empty policy produced a completed task, exit 0
-from a naive client, and a policy still in `DRAFT`.
+When a policy fails validation, `PUT /policies/push/{id}/publish` runs an asynchronous task that **completes successfully** with `isValid: false`, leaving the policy in draft and writing nothing to Hedera. The task succeeds, even though publishing failed. On testnet, an empty policy produced a completed task, a client that checked only the task exited 0, and the policy stayed in `DRAFT`.
 
-`gdn policy publish` checks `isValid`, then re-reads the policy to confirm it
-reached `PUBLISH`, and reports the message and topic ids it actually got:
+`gdn policy publish` checks `isValid`, re-reads the policy to confirm it reached `PUBLISH`, and reports the message and topic ids it actually received:
 
 ```json
 {
-  "policyId": "6a7732db58e3a6f0065c8b79",
+  "policyId": "65f0c0ffee0000000000abcd",
   "status": "PUBLISH",
   "version": "1.0.0",
-  "messageId": "1786196798.671329447",
-  "topicId": "0.0.9975173",
-  "instanceTopicId": "0.0.9975189"
+  "messageId": "1700000000.000000001",
+  "topicId": "0.0.1234567",
+  "instanceTopicId": "0.0.1234580"
 }
 ```
 
@@ -95,18 +70,13 @@ The published state is `PUBLISH`, not `PUBLISHED`.
 
 ## A published policy can never be deleted
 
-`deletePolicy` throws `Policy is not in draft status` for anything that is not
-`DRAFT` or `DEMO`. There is no route that withdraws a published policy, and its
-Hedera messages are permanent regardless. `gdn policy discontinue` retires it;
-that is the only option.
+`deletePolicy` throws `Policy is not in draft status` for any policy whose status is not `DRAFT` or `DEMO`. There is no route to withdraw a published policy, and its Hedera messages are permanent regardless. Retiring it with `gdn policy discontinue` is the only option.
 
-`gdn policy delete` reads the status first and says so immediately rather than
-failing partway through an asynchronous task.
+`gdn policy delete` reads the policy status first and reports this immediately rather than failing partway through an asynchronous task.
 
-## What a publish costs and writes
+## Publishing cost and Hedera messages
 
-Publishing a four-block policy to testnet spent **1.86 ℏ** and produced five
-messages on the policy topic:
+Publishing a four-block policy to testnet spent **1.86 ℏ** and produced five messages on the policy topic:
 
 | Message | Type |
 |---|---|
@@ -116,41 +86,33 @@ messages on the policy topic:
 | publish-policy | `Instance-Policy`, carries the IPFS CID |
 | create-topic | `Topic` (the instance topic) |
 
-A real methodology publishes one schema message per schema, so budget
-accordingly.
+A real methodology publishes one schema message per schema, so budget accordingly.
 
-## A policy references its tools by Hedera message id, not by embedding them
+## Policies reference tools by Hedera message id
 
-A `.policy` bundle does not contain the tools it uses. It names each one by the
-Hedera message id of that tool's **publish** message, which is why only a
-published tool can be referenced at all — publishing is what creates the
-message.
+A `.policy` bundle does not contain the tools it uses. Instead, it references each tool by the Hedera message id of that tool's **publish** message. Only a published tool can be referenced, because publishing is what creates that message.
 
-Resolving one on the importing instance takes two steps, and only the second
-can fail across instances:
+Resolving a tool reference on the importing instance takes two steps, and only the second can fail across instances:
 
-1. **Read the Hedera message.** It carries
-   `{type: "Tool", action: "publish-tool", cid, name, owner, topicId}`. Two
-   instances on the same network can both read it; ownership is irrelevant.
-2. **Fetch the file from IPFS by that `cid`.** This is where a cross-instance
-   import actually breaks — see the IPFS gateway section below.
+1. **Read the Hedera message:** it carries `{type: "Tool", action: "publish-tool", cid, name, owner, topicId}`. Any two instances on the same network can read it, regardless of who owns the tool.
+2. **Fetch the file from IPFS by that `cid`:** this is where cross-instance imports fail (see the next section).
 
-`gdn policy preview` reports the position before you commit to an import:
+`gdn policy preview` checks tool availability before you commit to an import:
 
 ```json
 {
-  "name": "VM0048",
-  "schemas": 379,
+  "name": "Example methodology",
+  "schemas": 42,
   "tools": [
-    { "name": "VMD0055 v1.1 (version 7)",
-      "messageId": "1786014217.259565467",
+    { "name": "Example tool v1.1",
+      "messageId": "1700000000.000000002",
       "available": true }
   ],
   "toolsUnavailable": []
 }
 ```
 
-Anything in `toolsUnavailable` will stop the import. Three ways forward:
+Anything listed in `toolsUnavailable` stops the import. Three commands help you inspect or resolve missing tools:
 
 ```bash
 gdn tool check <messageId>                    # exits 1 when unresolvable
@@ -158,158 +120,110 @@ gdn tool import --message <messageId>         # pull the published tool in first
 gdn policy import bundle.policy --tool <oldId>=<localId>   # remap the reference
 ```
 
-The remap travels to `POST /policies/import/file-metadata` as a `metadata` part
-beside the bundle — `{"tools": {"<oldId>": "<newId>"}}` — which is the one
-import route that is multipart rather than a raw body.
+Remapping sends `{"tools": {"<oldId>": "<newId>"}}` as a `metadata` part alongside the bundle to `POST /policies/import/file-metadata`. This is the one import route that uses multipart form data rather than a raw body.
 
 {% hint style="warning" %}
-Exporting a tool, importing it, and republishing it locally also works, and is
-the usual manual workaround. It has a cost: the republished tool gets a **new**
-Hedera message id and a timestamp appended to its name
-(`VMD0055 v1.1 (version 7)_1786257095378`). Two policies that nominally use the
-same tool then reference different ids. Prefer letting the import resolve the
-original, and keep the workaround for when the source instance is unreachable.
+Exporting a tool, importing it, and republishing it locally also works as a manual workaround, but republishing gives the tool a **new** Hedera message id and appends a timestamp to its name (`Example tool v1.1_1700000000000`). Two policies that nominally use the same tool then reference different ids. Let the import resolve the original tool when possible, and keep this workaround for when the source instance is unreachable.
 {% endhint %}
 
-## Importing by message id needs IPFS reads, not just Hedera
+## Importing by message id requires readable IPFS access
 
-`POST /policies/import/message` resolves the Hedera message, then fetches the
-policy file from the CID that message carries. An instance that can write to
-IPFS but not read it back fails with
-`Cannot read properties of null (reading 'type')` — a server-side null that
-names neither IPFS nor the CID.
+`POST /policies/import/message` resolves the Hedera message and then fetches the policy file from the CID that message carries. An instance that can write to IPFS but cannot read it back fails with `Cannot read properties of null (reading 'type')`, a server-side null error that mentions neither IPFS nor the CID.
 
-This is a deployment fault, and the fix is more particular than it looks.
-`IPFS_PUBLIC_GATEWAY` must satisfy two things at once:
+This is a deployment fault. `IPFS_PUBLIC_GATEWAY` must satisfy two requirements at once:
 
-* **The placeholder is `${cid}`, not `{cid}`.** The worker substitutes with
-  `.replace('${cid}', cid)`. Drop the `$` and no substitution happens, and
-  Guardian requests a URL with a literal `{cid}` in it.
-* **The gateway must resolve the public IPFS network, not just your own
-  provider.** This is what governs cross-instance imports.
+* **Use `${cid}` as the placeholder, not `{cid}`:** the worker substitutes it with `.replace('${cid}', cid)`. Without the `$`, no substitution happens and Guardian requests a URL containing a literal `{cid}`.
+* **Resolve the public IPFS network, not only your own provider:** cross-instance imports depend on reading content published by other instances.
 
 Measured against one CID published by another Guardian instance:
 
 | Gateway | Own content | Another instance's content |
 |---|---|---|
-| `https://ipfs.filebase.io/ipfs/${cid}` | 200 | fails — provider-specific |
+| `https://ipfs.filebase.io/ipfs/${cid}` | 200 | fails: serves only the provider's own content |
 | `https://${cid}.ipfs.w3s.link` | 301 | 301 |
 | `https://ipfs.io/ipfs/${cid}` | 200 | 200, but 403 from some hosts (rate limit) |
 | `http://ipfs-node:8080/ipfs/${cid}` | 200 | 200 |
 
-The last one is the local Kubo node that ships in Guardian's own compose stack.
-It resolves the DHT, is not rate limited, and the worker already declares
-`depends_on: ipfs-node: service_healthy`. Writes still go to `IPFS_PROVIDER`;
-only reads go through it.
+The last entry is the local Kubo node included in Guardian's own compose stack. It resolves the DHT, is not rate limited, and the worker already declares `depends_on: ipfs-node: service_healthy`. Writes still go to `IPFS_PROVIDER`, and only reads use this gateway.
 
-A provider-specific gateway is the subtle failure: everything works until you
-import somebody else's policy, and then the error names neither IPFS nor the
-tool.
+A provider-specific gateway causes a subtle failure: everything works until you import another instance's policy, and the resulting error mentions neither IPFS nor the tool. To check whether the instance's gateway setting is at fault, compare what the instance can read with what a public gateway serves:
 
 ```bash
 gdn raw GET /ipfs/file/<cid>          # what the instance can read
 curl -sI https://ipfs.io/ipfs/<cid>   # what the world can read
 ```
 
-When a public gateway serves the CID and the instance does not, the instance is
-the fault.
+When a public gateway serves the CID and the instance does not, check the instance's `IPFS_PUBLIC_GATEWAY` setting.
 
 ## Deleting a policy is asynchronous
 
-Guardian only exposes `DELETE /policies/push/{id}`, which answers immediately:
+Guardian only exposes `DELETE /policies/push/{id}`, which returns immediately:
 
 ```json
 { "taskId": "80d1db9f-...", "expectation": 3, "action": "Delete policy" }
 ```
 
-The policy is not gone yet, and it may never be. Poll `GET /tasks/{taskId}`
-until `info.completed`, and check `error`, which is where a failure lands:
+The policy is not deleted yet, and the deletion may fail. Poll `GET /tasks/{taskId}` until `info.completed`, and check `error`, where any failure is reported:
 
 ```json
 { "error": { "code": 500, "message": "Policy does not exist." }, "info": null }
 ```
 
-`gdn policy delete` waits by default. `--no-wait` returns the task id, and
-`gdn task <taskId> --wait` follows it. The same applies to `policy publish`.
+`gdn policy delete` waits for completion by default. Pass `--no-wait` to return the task id immediately, and run `gdn task <taskId> --wait` to follow it. The same applies to `policy publish`.
 
-## Uploads are raw bodies, except the two that are not
+## Most uploads use raw binary bodies
 
-Guardian's gateway registers a raw body parser for the exact content type
-`binary/octet-stream`, and the handlers take `@Body() ArrayBuffer`.
-`application/octet-stream` gives 415, and multipart form data gives 422
-`File in body is empty`.
+Guardian's gateway registers a raw body parser for the exact content type `binary/octet-stream`, and the handlers take `@Body() ArrayBuffer`. Sending `application/octet-stream` returns 415, and sending multipart form data returns 422 `File in body is empty`.
 
-Two routes are the other way round and take genuine multipart:
+Two routes take multipart form data instead:
 
 | Route | Field name |
 |---|---|
 | `POST /artifacts/{parentId}` | `artifacts` |
 | `POST /policies/{policyId}/test` | `tests` |
 
-Sending a raw body to those gives `400 The request should be a form-data`.
+Sending a raw body to either route returns `400 The request should be a form-data`.
 
-## Lists are paginated and the body does not say so
+## List endpoints paginate without reporting the total in the body
 
-`GET /schemas` returns at most one page. The true size is in the
-`x-total-count` header only. On one hosted instance that is 9,978 schemas
-against a 100-row body — treating the body as the whole set is wrong by two
-orders of magnitude and looks like a working command.
+`GET /schemas` returns at most one page, and the total count appears only in the `x-total-count` response header. On one hosted instance, that header reports 9,978 schemas while the body contains 100 rows. Treating the body as the complete list undercounts by two orders of magnitude while still appearing to succeed.
 
-`gdn` reads to the end, 500 rows at a time, and reports progress on stderr so a
-long read is not mistaken for a hang. `--limit` stops early on purpose.
+`gdn` reads all pages, 500 rows at a time, and reports progress on stderr so a long read is not mistaken for a hang. Pass `--limit` to stop early.
 
 ## Schemas live in a policy topic
 
-The registry account topic reported by `gdn whoami` is not a schema container.
-Listing it returns an empty array; importing into it puts the schema somewhere
-unusable. `gdn schema import` requires `--policy` or `--topic` and exits 2
-without one.
+The registry account topic reported by `gdn whoami` is not a schema container. Listing it returns an empty array, and importing into it puts the schema somewhere unusable. `gdn schema import` requires `--policy` or `--topic`, and exits 2 if neither is given.
+
+## Workbook preview returns 200 when it finds errors
+
+`POST /schemas/import/xlsx/preview` returns 200 even when a workbook has errors, listing them in an `errors` array alongside the parsed schemas. Each entry has type `error` or `warning`. A caller that checks only the HTTP status treats a broken workbook as valid.
+
+`gdn schema preview` exits 1 when any entry is an error, prints the first on stderr, and still prints the whole preview on stdout. Warnings alone do not fail the command.
 
 ## Schema import can return 500 after succeeding
 
-`POST /schemas/{topicId}/import/xlsx` sometimes answers 500 `FileNotFound`
-after the schema has been created, because a follow-up read of the staged file
-fails. The status is not a reliable signal.
+`POST /schemas/{topicId}/import/xlsx` sometimes returns 500 `FileNotFound` after the schema has been created, because a follow-up read of the staged file fails. The HTTP status is not a reliable signal.
 
-`gdn schema import` snapshots the topic before and after and reports on what
-actually appeared, demoting the server error to a `warning` field.
+`gdn schema import` snapshots the topic before and after the import, reports what actually appeared, and demotes the server error to a `warning` field.
 
 ## Guardian assigns a fresh UUID to every schema on import
 
-A policy that references schemas by IRI has to be updated after import, or
-matched by title. An IRI does not survive a round trip.
+A policy that references schemas by IRI must be updated after import, or matched by title. An IRI does not survive a round trip.
 
 ## Every schema sets `additionalProperties: false`
 
-A document carrying a field the schema does not declare is rejected at
-submission, and the rejection is not always surfaced. When a document does not
-appear for the next role, compare the submitted keys against the schema's
-property list first. `gdn schema sample <schemaId>` generates a document with
-exactly the right keys.
+A document carrying a field the schema does not declare is rejected on submission, and the rejection is not always reported. When a document does not appear for the next role, compare the submitted keys against the schema's property list first. `gdn schema sample <schemaId>` generates a document with exactly the right keys.
 
-## Creating a policy returns the whole catalogue
+## Creating a policy returns all policies owned by the account
 
-`POST /policies` answers with every policy the account owns, not the one just
-created. `gdn policy create` finds the new one by name and creation date and
-returns that.
+`POST /policies` returns every policy the account owns, not only the one just created. `gdn policy create` finds the new policy by name and creation date and returns that one.
 
-## Routes with required arguments Swagger calls optional
+## Required arguments that Swagger marks as optional
 
-`GET /policies/{id}/documents` documents `type` as optional and answers
-`500 Unknown type: undefined` without it. `gdn policy documents` defaults it to
-`VC`.
+* `GET /policies/{id}/documents` marks `type` as optional, but returns `500 Unknown type: undefined` without it. `gdn policy documents` defaults it to `VC`.
+* `POST /policies/{id}/savepoints` requires `{ name, savepointPath }`. Omitting the name returns `500 Value for DryRunSavepoint.name is required`. Use `gdn savepoint create --name` to provide it.
+* `POST /policies/{id}/savepoints/delete` takes `savepointIds` as an array rather than a single `savepointId`.
 
-`POST /policies/{id}/savepoints` needs `{ name, savepointPath }`; omitting the
-name gives `500 Value for DryRunSavepoint.name is required`. Hence
-`gdn savepoint create --name`.
+## HTTP redirects are treated as errors
 
-`POST /policies/{id}/savepoints/delete` takes `savepointIds` as an array, not
-a single `savepointId`.
-
-## Redirects
-
-`gdn` does not follow them. A 301 on a POST is rewritten as a GET by most HTTP
-clients, so an import silently becomes a read and reports success having
-imported nothing; and the bearer token would be carried to whatever host the
-redirect names. Both are worse than failing, so a redirect is an error that
-names the target.
+`gdn` does not follow HTTP redirects. Most HTTP clients rewrite a 301 response to a POST as a GET, so an import silently becomes a read and reports success without importing anything. Following a redirect would also send the bearer token to whatever host the redirect names. Because both outcomes are worse than failing, `gdn` treats a redirect as an error that names the target.
