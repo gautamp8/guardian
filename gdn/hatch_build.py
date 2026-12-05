@@ -46,8 +46,10 @@ class SkillsBuildHook(BuildHookInterface):
         source = _skills_source(self.root)
         if source is None:
             return
-        target = "gdn/_skills" if self.target_name == "wheel" else "_skills"
-        build_data["force_include"][source] = target
+        # The same target serves both distributions: the sdist keeps `_skills/`
+        # at its root, and the wheel's `sources` mapping prefixes forced files
+        # with `gdn/` as it does every other file, giving `gdn/_skills`.
+        build_data["force_include"][source] = "_skills"
 
 
 class ReadmeMetadataHook(MetadataHookInterface):
