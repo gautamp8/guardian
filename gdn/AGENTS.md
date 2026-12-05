@@ -9,6 +9,11 @@
 - `selftest.py`: the live test harness.
 - `config.py`: profiles and credentials.
 - `samples.py` and `fingerprint.py`: the modules backing two commands that work offline.
+- `skills.py`: `gdn skills`, which installs the agent skills bundled from the repository's `skills/` directory.
+- `source.py`: `gdn source`, which fetches Guardian's docs and source with git.
+- `hatch_build.py`: build hooks only. They bundle the skills into the wheel and rewrite the README's links for PyPI.
+
+The version is set once, in `__init__.py`. Bump it there before tagging a release (`gdn-v<version>`), and `.github/workflows/gdn-release.yml` publishes it to PyPI.
 
 To add an endpoint, include:
 
@@ -101,6 +106,8 @@ gdn selftest                                    # read-only, any instance
 gdn selftest --write --bundle p.policy --workbook s.xlsx
 ```
 
-A new command is not finished until it has a check in `selftest.py` that asserts on content rather than only on the exit code. Add checks for failure paths too, because an agent branches on them.
+The local commands (`skills`, `source`, `setup` and the offline ones) need no instance and are covered by the offline tests instead. `tests/test_source.py` replaces git with a recorder; set `GDN_TEST_NETWORK=1` to also run one real sparse fetch from GitHub.
+
+A new command that calls Guardian is not finished until it has a check in `selftest.py` that asserts on content rather than only on the exit code. Add checks for failure paths too, because an agent branches on them.
 
 Leave no test artefacts on a shared instance. The write pass deletes what it created in a `finally` block. When `--keep` is passed, the run reports the ids it kept.

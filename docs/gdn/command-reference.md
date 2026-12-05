@@ -18,11 +18,13 @@ after an option means it can be repeated. Commands that delete, publish or
 discontinue refuse to run without `--yes`. Exit codes are listed in the
 [gdn overview](README.md#output-and-exit-codes).
 
-gdn 0.2.0 has 94 commands.
+gdn 0.3.0 has 100 commands.
 
 | Group | Commands |
 |---|---|
 | Session and instance | [`login`](#gdn-login) [`logout`](#gdn-logout) [`whoami`](#gdn-whoami) [`profiles`](#gdn-profiles) [`use`](#gdn-use) [`about`](#gdn-about) [`ping`](#gdn-ping) |
+| `skills` | [`skills list`](#gdn-skills-list) [`skills install`](#gdn-skills-install) |
+| `source` | [`source fetch`](#gdn-source-fetch) [`source path`](#gdn-source-path) [`source update`](#gdn-source-update) |
 | `schema` | [`schema list`](#gdn-schema-list) [`schema show`](#gdn-schema-show) [`schema tree`](#gdn-schema-tree) [`schema sample`](#gdn-schema-sample) [`schema preview`](#gdn-schema-preview) [`schema import`](#gdn-schema-import) [`schema export`](#gdn-schema-export) [`schema template`](#gdn-schema-template) [`schema publish`](#gdn-schema-publish) [`schema delete`](#gdn-schema-delete) |
 | `policy` | [`policy list`](#gdn-policy-list) [`policy show`](#gdn-policy-show) [`policy create`](#gdn-policy-create) [`policy import`](#gdn-policy-import) [`policy import-message`](#gdn-policy-import-message) [`policy update`](#gdn-policy-update) [`policy preview`](#gdn-policy-preview) [`policy validate`](#gdn-policy-validate) [`policy export`](#gdn-policy-export) [`policy fingerprint`](#gdn-policy-fingerprint) [`policy delete`](#gdn-policy-delete) [`policy dry-run`](#gdn-policy-dry-run) [`policy draft`](#gdn-policy-draft) [`policy publish`](#gdn-policy-publish) [`policy discontinue`](#gdn-policy-discontinue) [`policy restart`](#gdn-policy-restart) [`policy lifecycle`](#gdn-policy-lifecycle) [`policy visibility`](#gdn-policy-visibility) [`policy artifacts`](#gdn-policy-artifacts) [`policy transactions`](#gdn-policy-transactions) [`policy documents`](#gdn-policy-documents) [`policy navigation`](#gdn-policy-navigation) [`policy groups`](#gdn-policy-groups) [`policy tokens`](#gdn-policy-tokens) [`policy categories`](#gdn-policy-categories) |
 | `user` | [`user create`](#gdn-user-create) [`user list`](#gdn-user-list) [`user login`](#gdn-user-login) [`user role`](#gdn-user-role) |
@@ -36,19 +38,19 @@ gdn 0.2.0 has 94 commands.
 | `token` | [`token list`](#gdn-token-list) [`token show`](#gdn-token-show) |
 | `trustchain` | [`trustchain list`](#gdn-trustchain-list) [`trustchain show`](#gdn-trustchain-show) |
 | `payload` | [`payload keys`](#gdn-payload-keys) |
-| Utilities | [`task`](#gdn-task) [`raw`](#gdn-raw) [`selftest`](#gdn-selftest) |
+| Utilities | [`setup`](#gdn-setup) [`task`](#gdn-task) [`raw`](#gdn-raw) [`selftest`](#gdn-selftest) |
 
 ## Session and instance
 
 ### gdn login
 
-Authenticate and store a session.
+Authenticate and store a session (default instance: the Managed Guardian Service).
 
 ```
 gdn login [--username USERNAME] [--password PASSWORD] [--user-id USER_ID]
 ```
 
-* `--username USERNAME`: username, or an account email on a hosted instance
+* `--username USERNAME`: account email on the Managed Guardian Service, or a username on a self-hosted instance (default: ask)
 * `--password PASSWORD`: password, or - to read from GUARDIAN_PASSWORD or the prompt
 * `--user-id USER_ID`: which account, when one email addresses several
 
@@ -103,6 +105,61 @@ Report what the instance exposes and what this account may use.
 ```
 gdn ping
 ```
+
+## skills: the agent skills that ship with gdn
+
+### gdn skills list
+
+List the bundled skills.
+
+```
+gdn skills list
+```
+
+### gdn skills install
+
+Copy the bundled skills to where an agent reads them.
+
+```
+gdn skills install [--agent AGENT] [--global] [--dest DEST] [--force]
+```
+
+* `--agent AGENT`: claude-code: .claude/skills; codex and agents: .agents/skills (default: claude-code); one of claude-code, codex, agents; default claude-code
+* `--global`: install under your home directory instead of the current directory
+* `--dest DEST`: install into this directory instead; overrides --agent and --global
+* `--force`: replace a skill that was edited since it was installed, or that gdn did not install
+
+## source: a local copy of Guardian's docs and source, for agents to read
+
+### gdn source fetch
+
+Fetch Guardian's docs and source with git (shallow; sparse unless --full).
+
+```
+gdn source fetch [--full] [--ref REF] [--dest DEST]
+```
+
+* `--full`: the whole tree (about 1.8 GB on disk) instead of docs, policy engine, interfaces and API spec
+* `--ref REF`: branch or tag of hashgraph/guardian (default: main, the latest release)
+* `--dest DEST`: directory to fetch into (default: ~/.guardian/source)
+
+### gdn source path
+
+Report where the fetched copy is, and which commit it holds.
+
+```
+gdn source path
+```
+
+### gdn source update
+
+Bring the fetched copy up to date with its branch or tag.
+
+```
+gdn source update [--ref REF]
+```
+
+* `--ref REF`: branch or tag of hashgraph/guardian (default: main, the latest release)
 
 ## schema: schemas and import workbooks
 
@@ -1032,6 +1089,26 @@ gdn payload keys <payload> [--reference REFERENCE]
 * `--reference REFERENCE`: a payload known to calculate; only regressions against its row coverage are reported
 
 ## Utilities
+
+### gdn setup
+
+Log in, install the agent skills and optionally fetch Guardian's source.
+
+```
+gdn setup [--username USERNAME] [--password PASSWORD] [--user-id USER_ID] [--skip-login] [--agent AGENT] [--global] [--source] [--no-source] [--full] [--ref REF] [--yes]
+```
+
+* `--username USERNAME`: account email on the Managed Guardian Service, or a username on a self-hosted instance (default: ask)
+* `--password PASSWORD`: password, or - to read from GUARDIAN_PASSWORD or the prompt
+* `--user-id USER_ID`: which account, when one email addresses several
+* `--skip-login`: do not log in
+* `--agent AGENT`: install the skills for this agent, or none (default: ask; claude-code without a terminal); one of claude-code, codex, agents, none
+* `--global`: install the skills under your home directory instead of the current directory
+* `--source`: also fetch Guardian's docs and source (default: ask; no without a terminal)
+* `--no-source`: do not fetch Guardian's source
+* `--full`: with --source, fetch the whole tree
+* `--ref REF`: branch or tag of hashgraph/guardian (default: main, the latest release)
+* `--yes`: ask nothing; take each step's flag or its default
 
 ### gdn task
 

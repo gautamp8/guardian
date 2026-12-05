@@ -4,8 +4,10 @@ Authenticates once against a named instance and exposes the operations a
 methodology digitization needs, so that an agent or a script drives Guardian
 the way it drives any other cloud tool.
 
-    gdn login --url https://guardian.example.org --username sr --password -
+    gdn login                                   # Managed Guardian Service, by email
+    gdn login --url https://guardian.example.org --username sr
     gdn whoami
+    gdn skills install                          # the agent skills, for Claude Code
     gdn policy import bundle.policy
     gdn policy dry-run <policyId>
     gdn block send <policyId> <tag> document.json
@@ -35,6 +37,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .client import Guardian
 from .config import (
     CREDENTIALS_PATH,
+    MGS_URL,
     Profile,
     clear_token,
     list_profiles,
@@ -177,11 +180,21 @@ def cmd_login(args) -> Result:
     profile_name = getattr(args, "profile", None) or os.environ.get("GUARDIAN_PROFILE") or "default"
     stored = load_profile(profile_name)
     url = normalise_url(getattr(args, "url", None) or stored.url)
+    if not getattr(args, "url", None) and stored.url_source == "default" and url == normalise_url(MGS_URL):
+        print(
+            f"gdn: logging in to the Managed Guardian Service at {url}; "
+            "pass --url to log in to a self-hosted Guardian instead",
+            file=sys.stderr,
+        )
     username = args.username or stored.username
+    if not username and sys.stdin.isatty():
+        sys.stderr.write("Email: " if url == normalise_url(MGS_URL) else "Username or email: ")
+        sys.stderr.flush()
+        username = sys.stdin.readline().strip()
     if not username:
         raise UsageError(
             "no username",
-            "pass --username (an account email for a Managed Guardian Service instance)",
+            "pass --username (the account email, on the Managed Guardian Service)",
         )
 
     password = args.password
@@ -341,6 +354,149 @@ def cmd_ping(args) -> Result:
         "endpoints": results,
     }
     return Result(payload, 0 if available else EXIT_FAILED)
+
+
+# --------------------------------------------------------------------------
+# agent skills, Guardian source, guided setup (local: no instance needed)
+# --------------------------------------------------------------------------
+
+
+def cmd_skills_list(args) -> Result:
+    from . import skills
+
+    rows = skills.bundled()
+    return Result({"source": skills.source_dir(), "count": len(rows), "skills": rows})
+
+
+def cmd_skills_install(args) -> Result:
+    from . import skills
+
+    dest = skills.destination(args.agent, args.global_, args.dest)
+    rows = skills.install(dest, force=args.force, version=VERSION)
+    out: Dict[str, Any] = {
+        "agent": None if args.dest else args.agent,
+        "scope": "dest" if args.dest else "global" if args.global_ else "project",
+        "dest": dest,
+        "skills": rows,
+    }
+    kept = [r["name"] for r in rows if r["status"] == "kept"]
+    if kept:
+        out["hint"] = (
+            f"{', '.join(kept)}: edited since it was installed, or not installed by gdn, so left as "
+            "it is. Pass --force to replace it with the bundled version"
+        )
+        print(f"gdn: kept {', '.join(kept)}\n  → {out['hint']}", file=sys.stderr)
+        return Result(out, EXIT_FAILED)
+    return Result(out)
+
+
+def cmd_source_fetch(args) -> Result:
+    from . import source
+
+    what = "the whole tree" if args.full else "docs, policy engine, interfaces, API spec"
+    print(f"gdn: fetching Guardian {args.ref or source.DEFAULT_REF} ({what}) from {source.UPSTREAM}",
+          file=sys.stderr)
+    return Result(source.fetch(full=args.full, ref=args.ref, dest=args.dest))
+
+
+def cmd_source_path(args) -> Result:
+    from . import source
+
+    return Result(source.path())
+
+
+def cmd_source_update(args) -> Result:
+    from . import source
+
+    return Result(source.update(ref=args.ref))
+
+
+def _ask(question: str, default: str) -> str:
+    """One prompt on stderr, so stdout stays JSON. An empty answer takes the default."""
+    sys.stderr.write(f"{question} [{default}]: ")
+    sys.stderr.flush()
+    answer = sys.stdin.readline().strip()
+    return answer or default
+
+
+def cmd_setup(args) -> Result:
+    """Log in, install the agent skills, and optionally fetch Guardian's source.
+
+    Every question has a flag, so an agent runs the same steps without a
+    terminal: with no terminal, or with --yes, each step takes its flag or its
+    default and nothing is asked.
+    """
+    from . import skills, source
+
+    interactive = sys.stdin.isatty() and not args.yes
+    steps: Dict[str, Any] = {}
+
+    # 1. log in, unless a session already works
+    if args.skip_login:
+        steps["login"] = {"status": "skipped"}
+    else:
+        profile = load_profile(getattr(args, "profile", None))
+        wanted = normalise_url(getattr(args, "url", None) or profile.url)
+        current = None
+        if profile.token or profile.refresh_token:
+            if wanted == normalise_url(profile.url):
+                try:
+                    current = Guardian(profile, timeout=getattr(args, "timeout", None) or 0).profile_info() or {}
+                except GuardianError:
+                    current = None
+        if current:
+            steps["login"] = {"status": "already logged in", "profile": profile.name,
+                              "url": profile.url, "username": profile.username}
+        elif interactive or (
+            (args.username or os.environ.get("GUARDIAN_USERNAME") or profile.username)
+            and (os.environ.get("GUARDIAN_PASSWORD") or (args.password and args.password != "-"))
+        ):
+            if not args.username:
+                args.username = os.environ.get("GUARDIAN_USERNAME") or None
+            done = cmd_login(args).data
+            steps["login"] = {"status": "logged in", "profile": done.get("profile"),
+                              "url": done.get("url"), "username": done.get("username")}
+        else:
+            steps["login"] = {"status": "skipped",
+                              "hint": "run `gdn login` in a terminal, or pass --username with GUARDIAN_PASSWORD set"}
+
+    # 2. agent skills
+    agent = args.agent
+    if agent is None:
+        agent = _ask("Install the agent skills for: claude-code, codex, agents or none?", skills.DEFAULT_AGENT) \
+            if interactive else skills.DEFAULT_AGENT
+    if agent == "none":
+        steps["skills"] = {"status": "skipped"}
+    else:
+        dest = skills.destination(agent, args.global_)
+        try:
+            rows = skills.install(dest, force=False, version=VERSION)
+            steps["skills"] = {"status": "done", "agent": agent, "dest": dest, "skills": rows}
+            kept = [r["name"] for r in rows if r["status"] == "kept"]
+            if kept:
+                steps["skills"]["hint"] = (f"{', '.join(kept)} kept as edited; `gdn skills install --force` "
+                                           "replaces them")
+        except GuardianError as exc:
+            steps["skills"] = {"status": "skipped", "reason": str(exc), "hint": exc.hint}
+
+    # 3. Guardian's docs and source, only when asked for
+    want = args.source
+    if want is None:
+        want = interactive and _ask(
+            "Fetch Guardian's docs and source for agents to read (about 80 MB)? y or n", "n"
+        ).lower().startswith("y")
+    if want:
+        state = source.path()
+        if state.get("fetched"):
+            steps["source"] = dict(state, status="already fetched")
+        else:
+            print(f"gdn: fetching Guardian {args.ref or source.DEFAULT_REF} from {source.UPSTREAM}", file=sys.stderr)
+            steps["source"] = dict(source.fetch(full=args.full, ref=args.ref), status="done")
+    else:
+        steps["source"] = {"status": "skipped",
+                           "hint": "run `gdn source fetch` when an agent needs Guardian's docs or code"}
+
+    return Result(steps)
 
 
 # --------------------------------------------------------------------------
@@ -2095,11 +2251,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     # ---- session
     def login_args(p):
-        p.add_argument("--username", help="username, or an account email on a hosted instance")
+        p.add_argument("--username", help="account email on the Managed Guardian Service, or a username "
+                       "on a self-hosted instance (default: ask)")
         p.add_argument("--password", help="password, or - to read from GUARDIAN_PASSWORD or the prompt")
         p.add_argument("--user-id", dest="user_id", help="which account, when one email addresses several")
 
-    single("login", "authenticate and store a session", login_args, cmd_login)
+    single("login", "authenticate and store a session (default instance: the Managed Guardian Service)",
+           login_args, cmd_login)
     single("logout", "discard the stored session", None, cmd_logout)
     single("whoami", "show the authenticated account", None, cmd_whoami)
     single("profiles", "list configured instances", None, cmd_profiles)
@@ -2107,6 +2265,53 @@ def build_parser() -> argparse.ArgumentParser:
            lambda p: p.add_argument("name", help="profile name, from `gdn profiles`"), cmd_use)
     single("about", "report the instance's Guardian version", None, cmd_about)
     single("ping", "report what the instance exposes and what this account may use", None, cmd_ping)
+
+    # ---- agent skills, Guardian source, guided setup
+    def skills_install_args(p):
+        p.add_argument("--agent", choices=["claude-code", "codex", "agents"], default="claude-code",
+                       help="claude-code: .claude/skills; codex and agents: .agents/skills (default: claude-code)")
+        p.add_argument("--global", dest="global_", action="store_true",
+                       help="install under your home directory instead of the current directory")
+        p.add_argument("--dest", help="install into this directory instead; overrides --agent and --global")
+        p.add_argument("--force", action="store_true",
+                       help="replace a skill that was edited since it was installed, or that gdn did not install")
+
+    skills_group = group("skills", "the agent skills that ship with gdn")
+    skills_group("list", "list the bundled skills", None, cmd_skills_list)
+    skills_group("install", "copy the bundled skills to where an agent reads them", skills_install_args,
+                 cmd_skills_install)
+
+    def ref_arg(p):
+        p.add_argument("--ref", help="branch or tag of hashgraph/guardian (default: main, the latest release)")
+
+    def source_fetch_args(p):
+        p.add_argument("--full", action="store_true",
+                       help="the whole tree (about 1.8 GB on disk) instead of docs, policy engine, interfaces and API spec")
+        ref_arg(p)
+        p.add_argument("--dest", help="directory to fetch into (default: ~/.guardian/source)")
+
+    source_group = group("source", "a local copy of Guardian's docs and source, for agents to read")
+    source_group("fetch", "fetch Guardian's docs and source with git (shallow; sparse unless --full)",
+                 source_fetch_args, cmd_source_fetch)
+    source_group("path", "report where the fetched copy is, and which commit it holds", None, cmd_source_path)
+    source_group("update", "bring the fetched copy up to date with its branch or tag", ref_arg, cmd_source_update)
+
+    def setup_args(p):
+        login_args(p)
+        p.add_argument("--skip-login", dest="skip_login", action="store_true", help="do not log in")
+        p.add_argument("--agent", choices=["claude-code", "codex", "agents", "none"],
+                       help="install the skills for this agent, or none (default: ask; claude-code without a terminal)")
+        p.add_argument("--global", dest="global_", action="store_true",
+                       help="install the skills under your home directory instead of the current directory")
+        p.add_argument("--source", dest="source", action="store_true", default=None,
+                       help="also fetch Guardian's docs and source (default: ask; no without a terminal)")
+        p.add_argument("--no-source", dest="source", action="store_false", help="do not fetch Guardian's source")
+        p.add_argument("--full", action="store_true", help="with --source, fetch the whole tree")
+        ref_arg(p)
+        p.add_argument("--yes", action="store_true", help="ask nothing; take each step's flag or its default")
+
+    single("setup", "log in, install the agent skills and optionally fetch Guardian's source", setup_args,
+           cmd_setup)
 
     # ---- schema
     schema = group("schema", "schemas and import workbooks")

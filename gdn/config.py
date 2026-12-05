@@ -27,10 +27,13 @@ CONFIG_DIR = os.path.expanduser(os.environ.get("GUARDIAN_CONFIG_DIR", "~/.guardi
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 CREDENTIALS_PATH = os.path.join(CONFIG_DIR, "credentials.json")
 
-# No instance is baked in. A profile carries its own URL once `gdn login --url`
-# has been run; before that there is nothing sensible to guess, and guessing
-# wrong sends credentials to the wrong host.
-DEFAULT_URL = os.environ.get("GUARDIAN_DEFAULT_URL", "")
+# With no URL from --url, GUARDIAN_URL or the chosen profile, gdn talks to the
+# Managed Guardian Service, where most people meet Guardian first. A profile
+# carries its own URL once `gdn login` has run, so a self-hosted instance is one
+# `--url` away and stays chosen afterwards. GUARDIAN_DEFAULT_URL replaces the
+# fallback, for a team whose own instance should be the default.
+MGS_URL = "https://guardianservice.app"
+DEFAULT_URL = os.environ.get("GUARDIAN_DEFAULT_URL") or MGS_URL
 
 
 def _ensure_dir() -> None:
@@ -72,9 +75,14 @@ class Profile:
         username: str = "",
         token: str = "",
         refresh_token: str = "",
+        url_source: str = "",
     ):
         self.name = name
         self.url = url.rstrip("/")
+        # Where the URL came from: "env", "profile" or "default". `gdn login`
+        # says so when it falls back to the default, so nobody sends a password
+        # to the Managed Guardian Service without knowing.
+        self.url_source = url_source
         self.username = username
         self.token = token
         self.refresh_token = refresh_token
@@ -99,6 +107,7 @@ def load_profile(name: Optional[str] = None) -> Profile:
 
     entry = creds.get(chosen) or {}
     url = os.environ.get("GUARDIAN_URL") or stored.get("url") or DEFAULT_URL
+    url_source = "env" if os.environ.get("GUARDIAN_URL") else "profile" if stored.get("url") else "default"
     username = os.environ.get("GUARDIAN_USERNAME") or stored.get("username") or ""
 
     # A token in the environment is an identity, not a hint. Falling back to
@@ -107,11 +116,11 @@ def load_profile(name: Optional[str] = None) -> Profile:
     # deliberately scoped token, the wrong permissions.
     env_token = os.environ.get("GUARDIAN_TOKEN")
     if env_token:
-        return Profile(chosen, url, username, env_token, os.environ.get("GUARDIAN_REFRESH_TOKEN", ""))
+        return Profile(chosen, url, username, env_token, os.environ.get("GUARDIAN_REFRESH_TOKEN", ""), url_source)
 
     token = entry.get("token") or ""
     refresh = os.environ.get("GUARDIAN_REFRESH_TOKEN") or entry.get("refreshToken") or ""
-    return Profile(chosen, url, username, token, refresh)
+    return Profile(chosen, url, username, token, refresh, url_source)
 
 
 def save_profile(profile: Profile, make_current: bool = True) -> None:

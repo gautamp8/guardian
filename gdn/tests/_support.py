@@ -39,7 +39,7 @@ def isolated(env: Optional[Dict[str, str]] = None) -> Iterator[str]:
         config.CONFIG_DIR = tmp
         config.CONFIG_PATH = os.path.join(tmp, "config.json")
         config.CREDENTIALS_PATH = os.path.join(tmp, "credentials.json")
-        config.DEFAULT_URL = ""
+        config.DEFAULT_URL = config.MGS_URL
         for key in GDN_ENV:
             os.environ.pop(key, None)
         os.environ.update(env or {})

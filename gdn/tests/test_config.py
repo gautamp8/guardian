@@ -33,11 +33,23 @@ def _store(name: str, url: str, username: str = "", token: str = "", refresh: st
         config.save_token(name, token, refresh)
 
 
-def test_nothing_configured_resolves_to_default_with_no_url():
-    """With no config and no environment, the profile is "default" and has no URL or token."""
+def test_nothing_configured_resolves_to_the_managed_guardian_service():
+    """With no config and no environment, the profile is "default", has no token, and points at MGS."""
     with isolated():
         p = config.load_profile()
-        assert (p.name, p.url, p.username, p.token, p.refresh_token) == ("default", "", "", "", "")
+        assert (p.name, p.url, p.username, p.token, p.refresh_token) == (
+            "default", "https://guardianservice.app", "", "", ""), p.__dict__
+        assert p.url_source == "default"
+
+
+def test_url_source_says_where_the_url_came_from():
+    """The environment beats the profile, and the profile beats the MGS default."""
+    with isolated():
+        _store("a", "https://a.example")
+        assert (config.load_profile().url, config.load_profile().url_source) == ("https://a.example", "profile")
+    with isolated({"GUARDIAN_URL": "https://env.example"}):
+        _store("a", "https://a.example")
+        assert (config.load_profile().url, config.load_profile().url_source) == ("https://env.example", "env")
 
 
 def test_saved_profile_round_trips_and_becomes_current():
@@ -71,12 +83,12 @@ def test_profile_choice_order():
         assert config.load_profile("b").url == "https://b.example"
 
 
-def test_unknown_profile_name_has_no_url():
-    """Naming a profile that was never configured gives an empty URL, not another profile's."""
+def test_unknown_profile_name_gets_the_default_url_not_another_profiles():
+    """Naming a profile that was never configured gives the MGS default, never another profile's URL or token."""
     with isolated():
         _store("a", "https://a.example", token="t")
         p = config.load_profile("nope")
-        assert (p.name, p.url, p.token) == ("nope", "", "")
+        assert (p.name, p.url, p.token, p.url_source) == ("nope", "https://guardianservice.app", "", "default")
 
 
 def test_environment_overrides_url_and_username():
