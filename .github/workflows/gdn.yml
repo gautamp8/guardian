@@ -1,17 +1,20 @@
 name: gdn
 
-# Offline tests for gdn, the command line interface in gdn/. They need no
-# Guardian instance and no secrets, so they run on a GitHub-hosted runner.
-# The live suite (`gdn selftest`) needs an instance and is not run here.
+# Offline tests and a packaging check for gdn, the command line interface in
+# gdn/. They need no Guardian instance and no secrets, so they run on a
+# GitHub-hosted runner. The live suite (`gdn selftest`) needs an instance and is
+# not run here. gdn-release.yml publishes to PyPI.
 on:
   push:
     paths:
       - 'gdn/**'
+      - 'skills/**'
       - 'docs/gdn/command-reference.md'
       - '.github/workflows/gdn.yml'
   pull_request:
     paths:
       - 'gdn/**'
+      - 'skills/**'
       - 'docs/gdn/command-reference.md'
       - '.github/workflows/gdn.yml'
   workflow_dispatch:
@@ -60,3 +63,52 @@ jobs:
           uv tool install --python ${{ matrix.python-version }} ./gdn
           "$(uv tool dir --bin)/gdn" --version
           "$(uv tool dir --bin)/gdn" --help > /dev/null
+
+  package:
+    name: Build, check and install the distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build the sdist and the wheel
+        run: uv build gdn --out-dir dist
+
+      - name: Check the distributions render on PyPI
+        run: uvx twine check --strict dist/*
+
+      - name: Check both distributions carry the repository's skills
+        run: |
+          python3 - <<'EOF'
+          import glob, os, tarfile, zipfile
+          expected = sorted(d for d in os.listdir("skills") if os.path.isfile(os.path.join("skills", d, "SKILL.md"))) if os.path.isdir("skills") else []
+          wheel = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          sdist = tarfile.open(glob.glob("dist/*.tar.gz")[0]).getnames()
+          in_wheel = sorted(p.split("/")[2] for p in wheel if p.startswith("gdn/_skills/") and p.endswith("/SKILL.md"))
+          in_sdist = sorted(p.split("/")[2] for p in sdist if "/_skills/" in p and p.endswith("/SKILL.md"))
+          print("skills/:", expected, "\nwheel:  ", in_wheel, "\nsdist:  ", in_sdist)
+          assert in_wheel == expected and in_sdist == expected, "the distributions and skills/ disagree"
+          EOF
+
+      - name: Install the wheel and list its skills
+        run: |
+          uv tool install dist/*.whl
+          gdn="$(uv tool dir --bin)/gdn"
+          "$gdn" --version
+          if [ -d skills ]; then
+            "$gdn" skills list > /dev/null
+          else
+            # a branch without skills/ builds a gdn that says it carries none
+            if "$gdn" skills list; then exit 1; fi
+          fi

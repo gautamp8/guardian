@@ -1,0 +1,116 @@
+name: gdn release
+
+# Builds gdn (gdn/) and publishes it to PyPI as `gdn`, with PyPI Trusted
+# Publishing: PyPI accepts the upload because GitHub vouches for this workflow
+# over OIDC, so no API token is stored anywhere.
+#
+# Release by pushing a tag `gdn-v<version>` whose version matches
+# gdn/__init__.py, for example gdn-v0.3.0. The tag pattern matches no other
+# workflow's tag filter. Note that any tag push also starts the workflows that
+# filter pushes by path alone (component, E2E and UI tests), because GitHub does
+# not apply path filters to tags; on a fork without Guardian's runners those
+# runs wait and can be cancelled. Running this workflow by hand
+# (workflow_dispatch) publishes the version on the chosen branch without a tag.
+#
+# Do not create a GitHub release for the tag: publish.yml runs on every
+# published release and builds Guardian's Docker images.
+on:
+  push:
+    tags:
+      - 'gdn-v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gdn-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and check the distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout Code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Check the tag matches the package version
+        if: github.event_name == 'push'
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' gdn/__init__.py)
+          if [ "gdn-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "tag $GITHUB_REF_NAME does not match gdn/__init__.py version $version" >&2
+            exit 1
+          fi
+
+      - name: Build the sdist and the wheel
+        run: uv build gdn --out-dir dist
+
+      - name: Check the distributions render on PyPI
+        run: uvx twine check --strict dist/*
+
+      - name: Check both distributions carry the repository's skills
+        run: |
+          python3 - <<'EOF'
+          import glob, os, tarfile, zipfile
+          expected = sorted(d for d in os.listdir("skills") if os.path.isfile(os.path.join("skills", d, "SKILL.md"))) if os.path.isdir("skills") else []
+          wheel = zipfile.ZipFile(glob.glob("dist/*.whl")[0]).namelist()
+          sdist = tarfile.open(glob.glob("dist/*.tar.gz")[0]).getnames()
+          in_wheel = sorted(p.split("/")[2] for p in wheel if p.startswith("gdn/_skills/") and p.endswith("/SKILL.md"))
+          in_sdist = sorted(p.split("/")[2] for p in sdist if "/_skills/" in p and p.endswith("/SKILL.md"))
+          print("skills/:", expected, "\nwheel:  ", in_wheel, "\nsdist:  ", in_sdist)
+          assert in_wheel == expected and in_sdist == expected, "the distributions and skills/ disagree"
+          EOF
+
+      - name: Install the wheel and run it
+        run: |
+          uv tool install dist/*.whl
+          gdn="$(uv tool dir --bin)/gdn"
+          "$gdn" --version
+          if [ -d skills ]; then "$gdn" skills list > /dev/null; fi
+
+      - name: Keep the distributions for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gdn-dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # The PyPI project's trusted publisher names this environment; protection
+    # rules on it (required reviewers, say) gate every upload.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/gdn/
+    permissions:
+      id-token: write
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Fetch the distributions
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gdn-dist
+          path: dist/
+
+      - name: Publish
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
