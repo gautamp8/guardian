@@ -532,6 +532,7 @@
 * [gdn: Guardian from the command line](gdn/README.md)
   * [Installing gdn](gdn/installation.md)
   * [Logging in](gdn/authentication.md)
+  * [Setting up gdn for an agent](gdn/setup.md)
   * [A first session](gdn/first-session.md)
   * [Command reference](gdn/command-reference.md)
   * [Guardian behaviours worth knowing](gdn/guardian-behaviours.md)

@@ -1,37 +1,28 @@
 # gdn
 
-gdn is a command line client for a running Hedera Guardian instance. You log in once, and gdn calls Guardian's REST API to work with schemas, policies, dry runs, workflow blocks and recorded tests. Commands output JSON and return distinct exit codes, so people, scripts and coding agents can all use it.
+gdn is a command-line client for a running Hedera Guardian instance. You log in once, and gdn calls Guardian's REST API to work with schemas, policies, dry runs, workflow blocks and recorded tests. Commands output JSON and return distinct exit codes, so people, scripts and coding agents can all use it.
 
-`gdn` is not the TypeScript Guardian CLI in `guardian-cli/`, which manages a Guardian deployment. For the difference between the two, see [the overview](../docs/gdn/README.md#how-gdn-differs-from-guardian-cli). The full documentation is in [`docs/gdn/`](../docs/gdn/README.md).
+gdn is a community tool maintained by CarbonMarketsHQ and is not an official Hashgraph package. It is also separate from the TypeScript Guardian CLI in `guardian-cli/`, which manages a Guardian deployment. See [the overview](../docs/gdn/README.md#how-gdn-differs-from-guardian-cli) for the difference, and [`docs/gdn/`](../docs/gdn/README.md) for the full documentation.
 
-## Install
+## Getting started
 
 gdn requires Python 3.8 or later and either [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/), with no other dependencies.
 
 ```bash
-uv tool install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirectory=gdn"
-gdn --version
+uv tool install gdn          # or: pipx install gdn
+gdn login                    # the Managed Guardian Service, by email
+gdn skills install           # the agent skills, for Claude Code in this project
 ```
 
-The first install fetches the whole Guardian repository, which took about 9 minutes in testing. Installing from a sparse clone takes seconds; see [Installing gdn](../docs/gdn/installation.md#install-from-a-clone). With pipx, pass the same argument: `pipx install "git+https://..."`. From a clone, run `uv tool install ./gdn` to install it, or add `gdn/bin` to `PATH` to run it in place. See [Installing gdn](../docs/gdn/installation.md) to upgrade or remove it.
-
-## Log in
-
-For a self-hosted Guardian instance, log in with a username:
+For the Managed Guardian Service, `gdn login` asks for your email and password and stores a session in `~/.guardian/` without saving the password. For a self-hosted Guardian instance, log in with its URL and a username instead:
 
 ```bash
 gdn login --url https://guardian.example.org --username <username>
 ```
 
-For Managed Guardian Service, log in with the account's email instead:
+`gdn setup` runs the same steps in turn and can also fetch Guardian's docs and source for an agent to read (`gdn source fetch`). See [Installing gdn](../docs/gdn/installation.md) to install the latest commit from the repository, [Logging in](../docs/gdn/authentication.md) for profiles, session expiry and environment variables, and [Setting up gdn for an agent](../docs/gdn/setup.md) for the skills and the source.
 
-```bash
-gdn --profile mgs login --url https://guardianservice.app --username you@example.com
-```
-
-gdn prompts for the password and stores a session in `~/.guardian/` without saving the password. If one email belongs to several accounts, gdn lists them so you can choose one with `--user-id`. See [Logging in](../docs/gdn/authentication.md) for profiles, session expiry and environment variables.
-
-## Use
+## Usage
 
 [A first session](../docs/gdn/first-session.md) walks through these commands with a real policy:
 
@@ -45,20 +36,22 @@ gdn block map <policyId>
 gdn block send <policyId> <tag> document.json
 ```
 
-Run `gdn --help` to list the command groups, or see the [command reference](../docs/gdn/command-reference.md) for all 94 commands.
+Run `gdn --help` to list the command groups, or see the [command reference](../docs/gdn/command-reference.md) for all 100 commands.
 
-Commands use these exit codes:
+Commands return these exit codes:
 
 | Exit code | Meaning |
 |---|---|
 | 0 | The operation succeeded. |
 | 1 | The operation failed, or the server refused it. |
-| 2 | The caller made a mistake, or is not authenticated. |
+| 2 | The caller made a mistake or is not authenticated. |
 | 3 | The instance could not be reached. |
 
 ## For coding agents
 
-[`SKILL.md`](SKILL.md) teaches a coding agent how to operate Guardian with gdn, covering the commands, the workbook format and the Guardian behaviours that cost time when not known in advance. [`AGENTS.md`](AGENTS.md) is for an agent that changes gdn itself.
+`gdn skills install` copies the bundled skills that teach a coding agent to operate Guardian with gdn and to digitise a methodology into a policy. By default it places them in `.claude/skills/`. Pass `--agent codex` or `--agent agents` for `.agents/skills/`, or `--global` for your home directory. `gdn skills list` names them.
+
+[`AGENTS.md`](AGENTS.md) is for an agent that changes gdn itself.
 
 ## Layout
 
@@ -71,6 +64,9 @@ config.py       profiles and stored sessions
 selftest.py     the live test harness (`gdn selftest`)
 samples.py      filling blank fields in test documents
 fingerprint.py  comparing a live policy with an exported bundle
+skills.py       listing and installing the bundled agent skills
+source.py       fetching Guardian's docs and source with git
+hatch_build.py  build hooks: bundle ../skills, rewrite README links for PyPI
 bin/gdn         runs gdn from a checkout; put bin/ on PATH
 scripts/        generates docs/gdn/command-reference.md
 tests/          offline tests (pytest, or run each file with python3)

@@ -1,107 +1,123 @@
 # Installing gdn
 
-The `guardian-gdn` package installs the `gdn` command. You can install it with uv, with pipx, or from a local clone.
+gdn is a community tool maintained by CarbonMarketsHQ and is not an official Hashgraph package. The `gdn` package on PyPI installs the `gdn` command.
 
 ## Requirements
 
 * Python 3.8 or later. gdn uses only the standard library, so there are no extra Python packages to install. The offline tests run on Python 3.8 to 3.15.
 * [uv](https://docs.astral.sh/uv/) or [pipx](https://pipx.pypa.io/) to install gdn as a command. Both keep gdn in its own environment, separate from other Python packages, and uv can also download a suitable Python if your machine does not have one.
-* git, because the package is installed from the Guardian repository.
-* A Guardian instance to connect to, and an account on it. Neither is needed to install gdn.
+* An account on a Guardian instance, either the Managed Guardian Service at `https://guardianservice.app` (which gdn uses by default) or a self-hosted Guardian. You do not need an account to install gdn.
+* git, needed only if you install from the repository or fetch Guardian's source with `gdn source fetch`.
 
 gdn has been used on macOS and Linux. The `gdn` command that uv and pipx create should also work on Windows, but that has not been tested.
 
-## Install with uv
+## Install from PyPI
 
 ```bash
-uv tool install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirectory=gdn"
+uv tool install gdn          # or: pipx install gdn
 gdn --version
 ```
 
-uv fetches the full history of the Guardian repository to build the package. With an empty uv cache, this took about 9 minutes on 4 December 2026 and left about 2 GB in uv's cache. [Installing from a clone](#install-from-a-clone) fetches only the `gdn` directory and takes seconds.
+If your shell reports `gdn: command not found`, the directory where uv or pipx installs commands is not on `PATH` yet. Run `uv tool update-shell` (or `pipx ensurepath` for pipx) to add it, then open a new terminal.
 
-If your shell reports `gdn: command not found`, the directory where uv installs commands is not on `PATH` yet. Run `uv tool update-shell` to add it, then open a new terminal.
-
-To install a fixed version instead of the latest commit on `feat/gdn-cli`, replace the branch name with a commit id:
+The package already includes the agent skills, so nothing else is needed to log in and install them in the next two steps:
 
 ```bash
-uv tool install "git+https://github.com/gautamp8/guardian@<commit>#subdirectory=gdn"
+gdn login                    # the Managed Guardian Service, by email
+gdn skills install           # the skills, for Claude Code in this project
 ```
 
-## Install with pipx
+Alternatively, `gdn setup` runs these steps in turn and can also fetch Guardian's docs and source for an agent to read. See [Setting up gdn for an agent](setup.md).
+
+## Install the latest from the branch
+
+The PyPI package is the latest release. To run the latest commit instead, install from the repository.
+
+Installing from a clone is much faster than installing directly from the repository URL. The clone below fetches only the latest commit (`--depth 1`) and checks out only the `gdn` and `skills` directories (`--sparse` and `sparse-checkout`), a few megabytes in all. On 4 December 2026 the clone and the install together took 5 seconds:
 
 ```bash
-pipx install "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirectory=gdn"
-gdn --version
-```
-
-pipx installs through pip, which clones the full history of the Guardian repository before building gdn. In testing on 4 December 2026 this took about 15 minutes. [Installing from a clone](#install-from-a-clone) is much faster, and `pipx install ./gdn` works there too.
-
-If pipx's command directory is not on `PATH`, run `pipx ensurepath` to add it.
-
-## Install from a clone
-
-Clone the `feat/gdn-cli` branch and install from its `gdn` directory. The clone below fetches only the latest commit (`--depth 1`) and checks out only the `gdn` directory (`--sparse` and `sparse-checkout`), a few megabytes in all. On 4 December 2026 the clone and the install together took 5 seconds:
-
-```bash
-git clone --depth 1 --filter=blob:none --sparse --branch feat/gdn-cli https://github.com/gautamp8/guardian.git
-git -C guardian sparse-checkout set gdn
+git clone --depth 1 --filter=blob:none --sparse --branch feat/guardian-agent-skills https://github.com/gautamp8/guardian.git
+git -C guardian sparse-checkout set gdn skills
 cd guardian
 uv tool install ./gdn          # or: pipx install ./gdn
 ```
 
-In an existing checkout of the repository, run `uv tool install ./gdn` from its root.
+You can also install directly from the repository with either uv or pipx, though both fetch the full history of the Guardian repository to build the package. With an empty uv cache, the uv install took about 9 minutes on 4 December 2026 and left about 2 GB in uv's cache, and the pipx install took about 15 minutes.
 
-To run gdn directly from the checkout without installing it, add `gdn/bin` to `PATH`. The script in `gdn/bin` finds the package next to it and runs it with the `python3` on your `PATH`:
+```bash
+uv tool install "git+https://github.com/gautamp8/guardian@feat/guardian-agent-skills#subdirectory=gdn"
+pipx install "git+https://github.com/gautamp8/guardian@feat/guardian-agent-skills#subdirectory=gdn"
+```
+
+To install a fixed version, replace the branch name with a commit id.
+
+Either way, the build copies the repository's `skills/` directory into the package, so the installed gdn carries the skills. If you build from a branch without `skills/`, the install still works, and `gdn skills install` reports that this gdn carries no agent skills.
+
+## Run from a checkout
+
+To run gdn directly from a checkout of the repository without installing it, add `gdn/bin` to `PATH`. This is convenient when changing gdn itself, because every edit takes effect immediately. The script in `gdn/bin` finds the package next to it and runs it with the `python3` on your `PATH`:
 
 ```bash
 export PATH="$(pwd)/gdn/bin:$PATH"
 gdn --version
 ```
 
-This is convenient when changing gdn itself, because every edit takes effect immediately. Running `python3 -m gdn` from the repository root has the same effect.
+Running `python3 -m gdn` from the repository root has the same effect. When run from a checkout, `gdn skills` reads the skills from the checkout's `skills/` directory.
 
 ## Check the installation
 
 ```bash
-gdn --version            # gdn 0.2.0
-gdn --help               # the command groups
-gdn ping --url https://guardian.example.org
+gdn --version                                  # gdn 0.3.0
+gdn --help                                     # the command groups
+gdn skills list                                # the bundled agent skills
+gdn ping                                       # the Managed Guardian Service
+gdn ping --url https://guardian.example.org    # a self-hosted instance
 ```
 
 `gdn ping` needs no account. It reports whether the instance responds and which parts of the API require a session. [Logging in](authentication.md) is the next step.
 
 ## Upgrade
 
-With uv:
+For a PyPI install:
 
 ```bash
-uv tool upgrade guardian-gdn
+uv tool upgrade gdn          # or: pipx upgrade gdn
 ```
 
-uv records the branch the tool came from, so this fetches the latest commit on `feat/gdn-cli` and reinstalls it.
+If you installed directly from the repository, uv records the branch it came from, so `uv tool upgrade gdn` fetches the latest commit and reinstalls it. With pipx, run the install command again with `--force`.
 
-With pipx, run the install command again with `--force`:
-
-```bash
-pipx install --force "git+https://github.com/gautamp8/guardian@feat/gdn-cli#subdirectory=gdn"
-```
-
-With a local clone, run `git pull`. If you installed the package from the clone rather than running `gdn/bin` directly, install again with `--reinstall`, because uv otherwise reports the tool as already installed and keeps the old build:
+If you installed from a clone, run `git pull` and then install again with `--reinstall`. Without `--reinstall`, uv reports the tool as already installed and keeps the old build:
 
 ```bash
 uv tool install --reinstall ./gdn
 ```
 
-Stored profiles and sessions are kept across upgrades.
+Upgrading keeps your stored profiles and sessions and does not touch the skills already installed for an agent. Run `gdn skills install` again to update them. It replaces only the skills you have not edited.
+
+### Moving from guardian-gdn
+
+Before version 0.3.0, the package was named `guardian-gdn` and was installed only from the repository. Because it installs the same `gdn` command, uninstall `guardian-gdn` before installing `gdn`:
+
+```bash
+uv tool uninstall guardian-gdn     # or: pipx uninstall guardian-gdn
+uv tool install gdn
+```
+
+Profiles and sessions in `~/.guardian/` carry over.
 
 ## Uninstall
 
 ```bash
-uv tool uninstall guardian-gdn     # or: pipx uninstall guardian-gdn
+uv tool uninstall gdn     # or: pipx uninstall gdn
 ```
 
-Uninstalling leaves your profiles and sessions in `~/.guardian/` (or in the directory set by `GUARDIAN_CONFIG_DIR`). To remove them as well, delete that directory:
+Uninstalling leaves behind:
+
+* your profiles and sessions in `~/.guardian/` (or in the directory set by `GUARDIAN_CONFIG_DIR`)
+* Guardian's source, if you fetched it, in `~/.guardian/source/` or the directory you passed to `gdn source fetch --dest`
+* the skills you installed, in `.claude/skills/`, `.agents/skills/` or the directory you passed to `gdn skills install --dest`
+
+To remove your profiles, sessions and the default source copy as well, delete `~/.guardian`:
 
 ```bash
 rm -r ~/.guardian
