@@ -37,15 +37,16 @@ DEFAULT_REF = "main"
 
 # Git sparse-checkout patterns (non-cone, gitignore syntax). Chosen by sizing the
 # tree on main: the whole of docs/ is 754 MB, of which 733 MB is the GitBook
-# image store, and the Methodology Library is 156 MB, mostly screenshots,
-# spreadsheets and PDFs. What is left is about 40 MB and is what an agent reads.
+# image store (docs/.gitbook/assets), and the Methodology Library is 156 MB,
+# mostly screenshots, spreadsheets and PDFs. What is left is about 50 MB and is
+# what an agent reads.
 SPARSE = [
     # files at the top of the repository, swagger.yaml (the REST API spec) among them
     "/*",
     "!/*/",
     # the documentation: block reference, schema types, handbook, API guides
     "/docs/",
-    "!/docs/.gitbook/",
+    "!/docs/.gitbook/assets/",
     # shared interfaces and enums: block types, schema field types, statuses
     "/interfaces/src/",
     # entities and the schema, document and Hedera helpers
@@ -111,18 +112,26 @@ def run_git(args: List[str], cwd: Optional[str] = None) -> str:
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
     )
     if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout or "").strip().splitlines()
-        message = detail[-1] if detail else f"git {args[0]} exited with {proc.returncode}"
+        verb = next((a for i, a in enumerate(args) if not a.startswith("-") and (i == 0 or args[i - 1] != "-c")),
+                    "git")
+        # Git spreads one refusal over several lines (the reason, the files,
+        # the advice), and the last one alone is often just "Aborting".
+        detail = [line.strip() for line in (proc.stderr or proc.stdout or "").splitlines() if line.strip()]
+        message = "; ".join(detail[-6:]) if detail else f"git {verb} exited with {proc.returncode}"
         unreachable = any(
             marker in (proc.stderr or "")
             for marker in ("Could not resolve host", "unable to access", "Failed to connect", "timed out")
         )
+        if unreachable or verb in ("clone", "fetch"):
+            hint = "check the network connection and that the branch or tag exists, then run the command again"
+        elif verb == "checkout":
+            hint = f"the copy has local edits; discard them with `git -C {cwd} checkout -- .` and run the command again"
+        else:
+            hint = "run the git command by hand in that directory to see the whole message"
         raise GuardianError(
-            f"git {args[0]} failed: {message}",
+            f"git {verb} failed: {message}",
             0,
-            hint="check the network connection and that the branch or tag exists, then run the command again"
-            if unreachable or args[0] in ("clone", "fetch")
-            else "run the git command by hand in that directory to see the whole message",
+            hint=hint,
             exit_code=EXIT_UNAVAILABLE if unreachable else EXIT_FAILED,
         )
     return proc.stdout

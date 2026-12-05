@@ -87,7 +87,7 @@ def test_sparse_fetch_clones_one_commit_without_blobs_and_records_it():
         assert ["config", "core.sparseCheckoutCone", "false"] in git.calls
         with open(os.path.join(target, ".git", "info", "sparse-checkout"), encoding="utf-8") as handle:
             patterns = handle.read().splitlines()
-        assert patterns == source.SPARSE and "!/docs/.gitbook/" in patterns and "/docs/" in patterns
+        assert patterns == source.SPARSE and "!/docs/.gitbook/assets/" in patterns and "/docs/" in patterns
         assert os.path.isfile(os.path.join(target, "swagger.yaml"))
         assert not [p for p in os.listdir(home) if ".partial-" in p], "the partial directory was renamed"
         with open(os.path.join(home, "source.json"), encoding="utf-8") as handle:
@@ -198,7 +198,7 @@ def test_real_sparse_fetch():
         for path in ("swagger.yaml", "docs/SUMMARY.md", "interfaces/src",
                      "policy-service/src/policy-engine/blocks"):
             assert os.path.exists(os.path.join(dest, path)), path
-        assert not os.path.exists(os.path.join(dest, "docs", ".gitbook")), "the image store is left out"
+        assert not os.path.exists(os.path.join(dest, "docs", ".gitbook", "assets")), "the image store is left out"
         assert not os.path.exists(os.path.join(dest, "frontend")), "the frontend is left out"
         shallow = subprocess.run(["git", "-C", dest, "rev-list", "--count", "HEAD"],
                                  stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout.strip()
