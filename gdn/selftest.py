@@ -22,7 +22,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import sys
+import tempfile
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -318,6 +321,12 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
     """Create a policy, take it through its lifecycle, and delete it again."""
     name = f"gdn-selftest-{stamp}"
     created: List[str] = []
+    # Exports, recordings and the generated configuration go in a directory of
+    # their own, removed at the end unless --keep is passed.
+    work = tempfile.mkdtemp(prefix=f"{name}-")
+
+    def local(suffix: str) -> str:
+        return os.path.join(work, name + suffix)
 
     try:
         runner.run(
@@ -337,10 +346,10 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
         created.append(policy_id)
 
         runner.run(Check("policy show (created)", ["policy", "show", policy_id], 0, equals("status", "DRAFT")))
-        runner.run(Check("policy export", ["policy", "export", policy_id, "--out", f"/tmp/{name}.policy"], 0, has("bytes")))
+        runner.run(Check("policy export", ["policy", "export", policy_id, "--out", local(".policy")], 0, has("bytes")))
         # a policy compared with its own export must match, block for block
         runner.run(Check("policy fingerprint (own export)",
-                         ["policy", "fingerprint", policy_id, "--bundle", f"/tmp/{name}.policy"], 0,
+                         ["policy", "fingerprint", policy_id, "--bundle", local(".policy")], 0,
                          equals("match", True)))
 
         # An empty policy cannot enter dry run, and cannot be published. Both
@@ -357,7 +366,7 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
 
         # Give it a configuration Guardian will accept, so the rest of the
         # lifecycle does not depend on a bundle being passed in.
-        config_path = f"/tmp/{name}-config.json"
+        config_path = local("-config.json")
         with open(config_path, "w", encoding="utf-8") as handle:
             json.dump(minimal_policy(), handle, indent=2)
         runner.run(Check("policy validate (minimal)", ["policy", "validate", config_path], 0, equals("isValid", True)))
@@ -370,9 +379,9 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
         runner.run(Check("block map (own policy)", ["block", "map", policy_id], 0, nonempty))
         runner.run(Check("policy draft (back)", ["policy", "draft", policy_id], 0, equals("status", "DRAFT")))
 
-        runner.run(Check("schema template", ["schema", "template", "--out", f"/tmp/{name}-template.xlsx"], 0, has("bytes")))
+        runner.run(Check("schema template", ["schema", "template", "--out", local("-template.xlsx")], 0, has("bytes")))
         runner.run(
-            Check("artifact upload", ["artifact", "upload", policy_id, f"/tmp/{name}.policy"], 0, nonempty)
+            Check("artifact upload", ["artifact", "upload", policy_id, local(".policy")], 0, nonempty)
         )
         runner.run(Check("artifact list --policy", ["artifact", "list", "--policy", policy_id], 0))
 
@@ -403,7 +412,7 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
                 runner.run(
                     Check(
                         "schema export",
-                        ["schema", "export", first["id"], "--out", f"/tmp/{name}-schema.xlsx"],
+                        ["schema", "export", first["id"], "--out", local("-schema.xlsx")],
                         0,
                         has("bytes"),
                     )
@@ -438,7 +447,7 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
                 # Record a session and attach it as a test. This is the loop an
                 # agent uses to turn a working dry run into a regression check,
                 # and it exercises the zip download and the raw upload together.
-                recording = f"/tmp/{name}.record"
+                recording = local(".record")
                 runner.run(Check("record start", ["record", "start", second], 0))
                 runner.run(Check("record status (recording)", ["record", "status", second], 0, nonempty))
                 runner.run(Check("record actions", ["record", "actions", second], 0))
@@ -476,7 +485,9 @@ def write_checks(runner: Runner, args, stamp: str) -> None:
         if args.keep:
             for policy_id in created:
                 print(f"  kept  {policy_id}", file=sys.stderr)
+            print(f"  kept  {work}", file=sys.stderr)
             return
+        shutil.rmtree(work, ignore_errors=True)
         # Cleanup runs even when a check above failed. Leaving test policies on
         # a shared instance is worse than a failed run.
         for policy_id in created:

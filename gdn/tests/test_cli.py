@@ -270,6 +270,34 @@ def test_selftest_checks_the_session_of_the_profile_in_use():
     assert selftest.session_usable("env-only")(listing) == "", "nothing stored, nothing to judge"
 
 
+def test_selftest_write_pass_removes_the_files_it_writes():
+    """Exports and recordings go in a directory of the run's own, gone afterwards unless --keep."""
+    import argparse
+    import tempfile
+    from gdn import selftest
+
+    class Stub:
+        def __init__(self):
+            self.captured = {"created": {"id": "6b140552f82e9b62fada3301"}}
+            self.paths = []
+
+        def run(self, check):
+            self.paths += [a for a in check.argv if "gdn-selftest-" in a and os.sep in a]
+            return {"ok": False}
+
+    with tempfile.TemporaryDirectory() as base:
+        old, tempfile.tempdir = tempfile.tempdir, base
+        try:
+            for keep in (False, True):
+                runner = Stub()
+                args = argparse.Namespace(keep=keep, publish=False, workbook=None, bundle=None)
+                selftest.write_checks(runner, args, "20261205-000000")
+                assert runner.paths and all(p.startswith(base) for p in runner.paths), runner.paths
+                assert os.listdir(base) == ([os.path.basename(os.path.dirname(runner.paths[0]))] if keep else [])
+        finally:
+            tempfile.tempdir = old
+
+
 def test_schema_preview_fails_on_errors_but_not_on_warnings():
     """Guardian answers 200 for a workbook with errors; the preview must still gate the import."""
     schemas = [{"iri": "#a", "name": "Project"}]
