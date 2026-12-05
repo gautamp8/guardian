@@ -14,6 +14,8 @@ Start with the policy JSON, follow the flow, and find where it breaks.
 
 ## Guardian Docs Reference
 
+Paths under `docs/`, `Methodology Library/`, and the service directories are in the Guardian repository. If the working directory is not a checkout of that repository, run `gdn source fetch` once (it takes seconds), then run `gdn source path` and read each path under the directory in its `path` field.
+
 - **Block docs:** `docs/guardian/workspace/policies/policy-creation/introduction/`
 - **Events system:** `docs/guardian/workspace/policies/policy-creation/introduction/events.md`
 - **Dry-run API:** `docs/guardian/workspace/policies/dry-run/`

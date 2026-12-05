@@ -9,6 +9,8 @@ Use `customLogicBlock` to write JavaScript emission reduction calculations, incl
 
 ## Guardian Docs Reference
 
+Paths under `docs/`, `Methodology Library/`, and the service directories are in the Guardian repository. If the working directory is not a checkout of that repository, run `gdn source fetch` once (it takes seconds), then run `gdn source path` and read each path under the directory in its `path` field.
+
 - **`customLogicBlock` docs:** `docs/guardian/workspace/policies/policy-creation/introduction/customlogicblock.md`
 - **`calculateContainerBlock` and `mathAddon` docs:** `docs/guardian/workspace/policies/policy-creation/introduction/calculatecontainerblock-and-calculatemathaddonblock.md`
 - **`VM0033` production code:** `docs/methodology-digitization-handbook/_shared/artifacts/er-calculations.js`
@@ -179,10 +181,12 @@ To run the same test without a browser, call the route behind the Test button, `
 ```
 
 ```bash
-gdn raw POST /policies/<policyId>/dry-run/block --data test.json
+gdn --timeout 120 raw POST /policies/<policyId>/dry-run/block --data test.json
 ```
 
-The response holds the input and output documents, the logs and the errors that the Test button's tabs show. This route has not yet been exercised through gdn, so if it fails, fall back to the Test button.
+The response contains the input and output documents, logs, and errors shown in the Test button's tabs. Guardian gives the block up to 60 seconds to run, which is also gdn's default deadline. Pass a longer `--timeout` as shown above, or gdn can stop waiting first and exit with code 3.
+
+On 5 December 2026, every request to this route on Managed Guardian Service (Guardian 3.7.1) failed after about 60 seconds with `Timeout exceed (policy-event-dry-run-block)` and exit code 1, including a request for the example block in Guardian's API documentation. The route has not yet been tried on a self-hosted instance. The Test button sends the same request, so it may fail the same way. When that happens, test the calculation in a dry run instead. Submit an input document with `gdn block send` to the block whose event runs the `customLogicBlock`, then read the resulting document with `gdn policy documents <policyId> --include` or `gdn policy artifacts <policyId>`.
 
 ## Schema Conformance
 

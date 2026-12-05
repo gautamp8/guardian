@@ -9,6 +9,8 @@ description: Wire Guardian policy workflow blocks for a carbon credit methodolog
 
 Look up any block in the block documentation first before configuring it:
 
+Paths under `docs/`, `Methodology Library/`, and the service directories are in the Guardian repository. If the working directory is not a checkout of that repository, run `gdn source fetch` once (it takes seconds), then run `gdn source path` and read each path under the directory in its `path` field.
+
 - **Block docs:** `docs/guardian/workspace/policies/policy-creation/introduction/`
   - Reference files: `timerblock.md`, `aggregatedocumentblock.md`, `external-data-workflow-block.md`, `request-workflow-block.md`, `send-workflow-block.md`, `customlogicblock.md`, `switchblock.md`, `mintdocumentblock.md`, `setrelationshipsblock.md`, `reassigningblock.md`, `groupmanagerblock.md`
 - **Events system:** `docs/guardian/workspace/policies/policy-creation/introduction/events.md`

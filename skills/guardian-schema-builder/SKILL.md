@@ -9,6 +9,8 @@ Schemas define the data structures for Verifiable Credentials (VCs). Every docum
 
 ## Guardian documentation reference
 
+Paths under `docs/`, `Methodology Library/`, and the service directories are in the Guardian repository. If the working directory is not a checkout of that repository, run `gdn source fetch` once (it takes seconds), then run `gdn source path` and read each path under the directory in its `path` field.
+
 - Schema types: `docs/guardian/workspace/schemas/available-schema-types.md`
 - Schema API: `docs/guardian/workspace/schemas/` (Excel workbook format is in `import-and-export-excel-file-user-guide.md`)
 - Methodology handbook: `docs/methodology-digitalization/methodology-digitization-handbook/part-3/`

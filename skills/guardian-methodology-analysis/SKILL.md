@@ -9,12 +9,14 @@ This is the first step in digitizing a methodology into a Guardian policy. Its o
 
 ## Guardian Docs Reference
 
+Paths under `docs/`, `Methodology Library/`, and the service directories are in the Guardian repository. If the working directory is not a checkout of that repository, run `gdn source fetch` once (it takes seconds), then run `gdn source path` and read each path under the directory in its `path` field.
+
 - Block documentation: `docs/guardian/workspace/policies/policy-creation/introduction/`
 - Policy API: `docs/developer-tools-and-resources/api-reference/policy-creation-using-the-guardian-apis/`
 - Schema API: `docs/guardian/workspace/schemas/` (the Excel format is documented in `import-and-export-excel-file-user-guide.md`)
 - Methodology handbook: `docs/methodology-digitalization/methodology-digitization-handbook/`
 - VM0033 reference markdown: `docs/VM0033-methodology-pdf-parsed/VM0033-Methodology.md`
-- `gdn` (the command-line client these skills use to reach Guardian): `docs/gdn/` and the `gdn` skill
+- `gdn` (the command-line client these skills use to reach Guardian): the `gdn` skill and `gdn --help`
 
 ## Step 0: Check for a Test Artifact Excel File First
 
