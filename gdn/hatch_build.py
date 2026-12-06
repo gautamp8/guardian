@@ -14,10 +14,10 @@ places:
 A branch without `skills/` still builds. The package then carries no skills,
 and `gdn skills install` says so.
 
-The metadata hook gives PyPI a README whose links resolve: README.md links to
-the rest of the documentation with `../` paths, which work in the repository,
-and the published description rewrites them against `link-base` from
-pyproject.toml.
+The metadata hook gives PyPI a README whose links resolve. README.md's links
+are relative, which works in the repository: `../docs/gdn/...` climbs to the
+repository root, and `AGENTS.md` names a file beside it in gdn/. The published
+description rewrites both kinds against `link-base` from pyproject.toml.
 """
 
 from __future__ import annotations
@@ -61,4 +61,6 @@ class ReadmeMetadataHook(MetadataHookInterface):
         base = self.config.get("link-base", "")
         if base:
             text = re.sub(r"\]\(\.\./", "](" + base, text)
+            # Whatever is still relative (no scheme, anchor or leading slash) sits in gdn/.
+            text = re.sub(r"\]\((?![A-Za-z][A-Za-z0-9+.-]*:|#|/)", "](" + base + "gdn/", text)
         metadata["readme"] = {"content-type": "text/markdown", "text": text}
