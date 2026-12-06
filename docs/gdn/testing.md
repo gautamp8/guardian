@@ -27,7 +27,7 @@ Tests for `gdn skills`, `gdn source` and `gdn setup` run in temporary directorie
 
 The suite runs on Python 3.8 to 3.15. In CI, `.github/workflows/gdn.yml` needs no secrets and tests every version in that range. For each version, it runs the suite with pytest, runs each test file directly, installs the package with `uv tool install` and checks `gdn --version` and `gdn --help`.
 
-A second job in the same workflow verifies the built packages. It builds the sdist and the wheel with `uv build`, validates them with `twine check --strict`, and verifies that both include every skill in the repository's `skills/` directory (or none on a branch without `skills/`). It then installs the wheel and runs `gdn skills list`.
+A second job in the same workflow verifies the built packages. It builds the sdist and the wheel with `uv build`, validates them with `twine check --strict` and confirms that both include every skill in the repository's `skills/` directory (or none on a branch without that directory). The job also checks that every link in the README shown on PyPI is absolute, because relative links break there. It then installs the wheel and runs `gdn skills list`.
 
 ## Command reference
 

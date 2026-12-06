@@ -74,6 +74,18 @@ jobs:
           assert in_wheel == expected and in_sdist == expected, "the distributions and skills/ disagree"
           EOF
 
+      - name: Check the PyPI description has no relative links
+        run: |
+          python3 - <<'EOF'
+          import glob, re, zipfile
+          wheel = zipfile.ZipFile(glob.glob("dist/*.whl")[0])
+          meta = wheel.read(next(n for n in wheel.namelist() if n.endswith(".dist-info/METADATA"))).decode()
+          links = re.findall(r"\]\(([^)\s]+)", meta.split("\n\n", 1)[1])
+          relative = [link for link in links if not re.match(r"[A-Za-z][A-Za-z0-9+.-]*:|#", link)]
+          print(len(links), "links;", "relative:", relative)
+          assert links and not relative, "these links would break on PyPI"
+          EOF
+
       - name: Install the wheel and run it
         run: |
           uv tool install dist/*.whl
